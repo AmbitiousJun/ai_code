@@ -2,7 +2,9 @@ const fs = require("node:fs"),
   path = require("node:path"),
   crypto = require("node:crypto");
 const { DatabaseSync } = require("node:sqlite");
+const { setImmediate: yieldToIO } = require("node:timers/promises");
 const sha = (s) => crypto.createHash("sha256").update(s).digest("hex");
+const maintenanceBatchSize = 32;
 class Cache {
   constructor(dir) {
     this.dir = dir;
@@ -11,7 +13,9 @@ class Cache {
     this.db.exec(
       "CREATE TABLE IF NOT EXISTS items(k TEXT PRIMARY KEY, size INTEGER, hits INTEGER, used INTEGER, expires INTEGER, headers TEXT); CREATE TABLE IF NOT EXISTS prefs(cap INTEGER); INSERT INTO prefs SELECT 1073741824 WHERE NOT EXISTS(SELECT 1 FROM prefs)",
     );
+    this.db.exec("CREATE INDEX IF NOT EXISTS items_lfu ON items(hits, used)");
     this.cap = this.db.prepare("SELECT cap FROM prefs").get().cap;
+    this.maintaining = false;
     for (const f of fs.readdirSync(dir))
       if (
         /^[a-f0-9]{64}$/.test(f) &&
@@ -33,25 +37,64 @@ class Cache {
     fs.rmSync(path.join(this.dir, k), { force: true });
     this.db.prepare("DELETE FROM items WHERE k=?").run(k);
   }
-  trim(space = 0) {
-    while (this.stats().bytes + space > this.cap) {
-      const r = this.db
-        .prepare("SELECT k FROM items ORDER BY hits ASC, used ASC LIMIT 1")
-        .get();
-      if (!r) break;
-      this.drop(r.k);
+  checkBusy() {
+    if (this.maintaining) {
+      const error = new Error("缓存正在处理中，请稍后重试");
+      error.code = "CACHE_BUSY";
+      throw error;
+    }
+  }
+  removeBatch(rows, remove, excess = Infinity) {
+    this.db.exec("BEGIN");
+    try {
+      for (const { k, size } of rows) {
+        fs.rmSync(path.join(this.dir, k), { force: true });
+        remove.run(k);
+        excess -= size;
+        if (excess <= 0) break;
+      }
+    } finally {
+      // Keep the index changes for bodies already removed, even if a later unlink fails.
+      this.db.exec("COMMIT");
+    }
+    return excess;
+  }
+  trim(space) {
+    const { bytes } = this.db.prepare("SELECT coalesce(sum(size),0) bytes FROM items").get();
+    let excess = bytes - (this.cap - space);
+    if (excess <= 0) return;
+    const select = this.db.prepare("SELECT k, size FROM items ORDER BY hits, used LIMIT ?");
+    const remove = this.db.prepare("DELETE FROM items WHERE k=?");
+    while (excess > 0) {
+      const rows = select.all(maintenanceBatchSize);
+      if (rows.length === 0) break;
+      excess = this.removeBatch(rows, remove, excess);
     }
   }
   resize(cap) {
+    this.checkBusy();
     if (!Number.isSafeInteger(cap) || cap < 0)
       throw Error("容量必须为非负的安全整数字节数");
-    this.cap = cap;
     this.db.prepare("UPDATE prefs SET cap=?").run(cap);
-    this.trim();
+    this.cap = cap;
+    return this.stats();
   }
-  clear() {
-    for (const { k } of this.db.prepare("SELECT k FROM items").all())
-      this.drop(k);
+  async clear() {
+    this.checkBusy();
+    this.maintaining = true;
+    try {
+      const select = this.db.prepare("SELECT k, size FROM items LIMIT ?");
+      const remove = this.db.prepare("DELETE FROM items WHERE k=?");
+      while (true) {
+        const rows = select.all(maintenanceBatchSize);
+        if (rows.length === 0) break;
+        this.removeBatch(rows, remove);
+        await yieldToIO();
+      }
+      return this.stats();
+    } finally {
+      this.maintaining = false;
+    }
   }
   bypassReason(url, h, engine) {
     if (!this.cap) return "缓存容量为 0";
@@ -69,7 +112,7 @@ class Cache {
     return sha(resource.origin + resource.pathname);
   }
   get(k) {
-    if (!k) return;
+    if (!k || !this.cap) return;
     const row = this.db.prepare("SELECT * FROM items WHERE k=?").get(k);
     if (!row) return;
     if (row.expires <= Date.now() || !fs.existsSync(path.join(this.dir, k))) {
@@ -105,6 +148,7 @@ class Cache {
   }
   put(k, h, body, ttl = this.policy(h)) {
     if (
+      this.maintaining ||
       !k ||
       !ttl ||
       !this.cap ||

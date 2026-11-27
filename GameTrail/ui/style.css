@@ -189,6 +189,7 @@ hr {
   margin: 20px 0;
 }
 #err,
+#cacheError,
 .bad {
   color: var(--bad);
 }
@@ -209,6 +210,28 @@ hr {
 }
 .inline input {
   width: 66px;
+}
+.cache-controls {
+  flex-wrap: wrap;
+}
+.cache-controls button[aria-busy="true"] {
+  opacity: 1;
+  cursor: progress;
+}
+.cache-controls button[aria-busy="true"]::before {
+  content: "";
+  display: inline-block;
+  width: .75em;
+  height: .75em;
+  margin-inline-end: .45em;
+  border: 2px solid currentColor;
+  border-inline-end-color: transparent;
+  border-radius: 50%;
+  vertical-align: -.12em;
+  animation: cacheSpin .75s linear infinite;
+}
+@keyframes cacheSpin {
+  to { transform: rotate(1turn); }
 }
 .sectiontitle {
   justify-content: space-between;
@@ -367,6 +390,7 @@ main > section { min-width:0; }
 }
 @keyframes progressSweep { from { transform:translateX(-100%); } to { transform:translateX(100%); } }
 @media (prefers-reduced-motion:reduce) {
+  .cache-controls button[aria-busy="true"]::before { animation:none; }
   .progressTrack span { transition:none; }
   .progressTrack.running span::after { animation:none; background:none; }
 }

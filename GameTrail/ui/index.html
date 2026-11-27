@@ -82,17 +82,21 @@
       </form>
       <hr />
       <h2>本地缓存</h2>
-      <p id="usage"></p>
-      <div class="inline">
+      <p id="usage" role="status"></p>
+      <div class="inline cache-controls">
         <input
           id="cap"
           aria-label="缓存容量 GiB"
           type="number"
           min="0"
           step="any"
-        /><span>GiB</span><button class="secondary" id="save">保存</button
-        ><button class="secondary" id="clear">清空</button>
+          disabled
+        />
+        <span>GiB</span>
+        <button type="button" class="secondary" id="save" disabled>保存</button>
+        <button type="button" class="secondary" id="clear" disabled>清空</button>
       </div>
+      <p id="cacheError" role="alert" hidden></p>
     </aside>
     <section>
       <div class="sectiontitle">

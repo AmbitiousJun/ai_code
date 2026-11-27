@@ -41,7 +41,7 @@ test("超过 2000 个模板组合或设备运行时生成完整计划", () => {
     assert.equal(runs.at(-1).device.id, selected.at(-1));
   }
 });
-test("LFU、持久命中数、容量下调、手动清空和隐私约束", (t) => {
+test("LFU、持久命中数、容量下调、手动清空和隐私约束", async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gt-cache-"));
   const c = new Cache(dir);
   t.after(() => {
@@ -72,10 +72,81 @@ test("LFU、持久命中数、容量下调、手动清空和隐私约束", (t) =
   ]) assert.equal(c.policy(headers, versioned), 0);
   assert.equal(c.policy({}, "https://cdn.test/main.zip?hash=.4dab3.zip"), 0);
   assert.ok(c.bypassReason(versioned, {pragma:"no-cache"}));
-  c.resize(4);
-  assert.equal(c.stats().bytes, 4);
-  c.clear();
+  assert.equal(c.resize(4).bytes, 8);
+  await c.clear();
   assert.equal(c.stats().entries, 0);
   c.resize(128 * 1024 ** 3);
   assert.ok(c.put(key("large"), h, Buffer.alloc(17 * 1024 ** 2)));
+});
+
+test("缓存容量仅在写入时淘汰，手动清空分批让出事件循环", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gt-cache-"));
+  const c = new Cache(dir);
+  t.after(() => {
+    c.db.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const keys = Array.from({ length: 160 }, (_, i) => c.key("http://test/" + i));
+  const body = Buffer.alloc(4);
+  const setUsed = c.db.prepare("UPDATE items SET used=? WHERE k=?");
+  c.db.exec("BEGIN");
+  for (const [i, key] of keys.entries()) {
+    assert.ok(c.put(key, {}, body, 60000));
+    setUsed.run(i, key);
+  }
+  c.db.exec("COMMIT");
+  assert.ok(c.get(keys[0]));
+
+  assert.equal(c.resize(0).entries, keys.length);
+  assert.equal(c.get(keys[0]), undefined);
+  assert.equal(c.put(c.key("http://test/disabled"), {}, body, 60000), false);
+  assert.equal(c.stats().bytes, keys.length * body.length);
+  assert.equal(fs.existsSync(path.join(dir, keys[0])), true);
+  assert.equal(c.resize(260).entries, keys.length);
+  const reopened = new Cache(dir);
+  assert.deepEqual(reopened.stats(), c.stats());
+  reopened.db.close();
+
+  const next = c.key("http://test/next");
+  assert.ok(c.put(next, {}, body, 60000));
+  assert.equal(c.stats().entries, 65);
+  assert.ok(c.get(keys[0]));
+  assert.ok(c.get(keys[97]));
+  assert.equal(c.get(keys[96]), undefined);
+  assert.ok(c.get(next));
+
+  const clearing = c.clear();
+  await assert.rejects(c.clear(), { code: "CACHE_BUSY" });
+  assert.throws(() => c.resize(0), { code: "CACHE_BUSY" });
+  assert.equal(c.put(keys[1], {}, body, 60000), false);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(c.stats().entries > 0 && c.stats().entries < 65);
+  assert.deepEqual(await clearing, { entries: 0, bytes: 0, hits: 0, cap: 260 });
+  assert.equal(fs.readdirSync(dir).some(name => /^[a-f0-9]{64}$/.test(name)), false);
+  assert.ok(c.put(keys[1], {}, body, 60000));
+});
+
+test("缓存淘汰遇到文件错误时保留已完成的删除并可重试", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gt-cache-"));
+  const c = new Cache(dir);
+  t.after(() => {
+    c.db.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const [first, blocked] = ["first", "blocked"].map(name => c.key("http://test/" + name));
+  const setUsed = c.db.prepare("UPDATE items SET used=? WHERE k=?");
+  assert.ok(c.put(first, {}, Buffer.alloc(4), 60000));
+  assert.ok(c.put(blocked, {}, Buffer.alloc(4), 60000));
+  setUsed.run(1, first);
+  setUsed.run(2, blocked);
+  const blockedPath = path.join(dir, blocked);
+  fs.unlinkSync(blockedPath);
+  fs.mkdirSync(blockedPath);
+
+  c.resize(4);
+  assert.throws(() => c.put(c.key("http://test/new"), {}, Buffer.alloc(4), 60000));
+  assert.equal(fs.existsSync(path.join(dir, first)), false);
+  assert.deepEqual(c.stats(), { entries: 1, bytes: 4, hits: 0, cap: 4 });
+  fs.rmdirSync(blockedPath);
+  assert.deepEqual(await c.clear(), { entries: 0, bytes: 0, hits: 0, cap: 4 });
 });

@@ -424,9 +424,12 @@ const server = http.createServer(async (req, res) => {
         return json({theme});
       }
       if (p === "/api/cache") {
-        if (data.clear) cache.clear();
-        else cache.resize(data.cap);
-        return json(cache.stats());
+        try {
+          return json(await (data.clear ? cache.clear() : cache.resize(data.cap)));
+        } catch (e) {
+          if (e.code === "CACHE_BUSY") return json({ error: e.message }, 409);
+          throw e;
+        }
       }
     }
     if (req.method === "GET" && p === "/api/record-freeze") {

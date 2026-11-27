@@ -472,20 +472,52 @@ async function refreshReplays(job) {
   }
   replaySelection();
 }
+let cacheReady = false;
+let cacheBusy = false;
+let cacheRevision = 0;
+function renderCache(c) {
+  const usage = (c.bytes / 1048576).toFixed(1) +
+    " MiB / " + (c.cap / 1073741824).toFixed(2) + " GiB · " + c.entries + " 个文件";
+  if ($("usage").textContent !== usage) $("usage").textContent = usage;
+  if (!cacheReady) {
+    $("cap").value = c.cap / 1073741824;
+    $("cap").disabled = $("save").disabled = $("clear").disabled = false;
+    cacheReady = true;
+  }
+}
+async function updateCache(button, label, data) {
+  if (!cacheReady || cacheBusy) return;
+  const save = $("save");
+  const clear = $("clear");
+  cacheBusy = true;
+  cacheRevision++;
+  save.disabled = clear.disabled = true;
+  const previous = button.textContent;
+  button.textContent = label;
+  button.setAttribute("aria-busy", "true");
+  const error = $("cacheError");
+  error.hidden = true;
+  error.textContent = "";
+  try {
+    const summary = await api("/api/cache", data);
+    if (button.isConnected) renderCache(summary);
+  } catch (e) {
+    error.hidden = false;
+    error.textContent = e.message;
+  } finally {
+    cacheRevision++;
+    cacheBusy = false;
+    button.textContent = previous;
+    button.removeAttribute("aria-busy");
+    save.disabled = clear.disabled = false;
+  }
+}
 async function poll() {
   try {
+    const revision = cacheRevision;
     const { job: j, cache: c, replayRevision } = await api("/api/state?compact=1&after=" + seq);
-    $("usage").textContent =
-      (c.bytes / 1048576).toFixed(1) +
-      " MiB / " +
-      (c.cap / 1073741824).toFixed(2) +
-      " GiB · " +
-      c.entries +
-      " 个文件";
-    if (!$("cap").dataset.ready) {
-      $("cap").value = c.cap / 1073741824;
-      $("cap").dataset.ready = "1";
-    }
+    if (!$("status")) return;
+    if (!cacheBusy && revision === cacheRevision) renderCache(c);
     const key = replayRevision + "/" + (j?.status ?? "");
     if (key !== replayViewKey) {
       await refreshReplays(j);
@@ -671,10 +703,10 @@ async function init() {
   };
   $("stop").onclick = () => api("/api/stop", {}).catch(show);
   $("save").onclick = () =>
-    api("/api/cache", {
-      cap: Math.round(Number($("cap").value) * 1073741824),
-    }).catch(show);
-  $("clear").onclick = () => api("/api/cache", { clear: true }).catch(show);
+    updateCache($("save"), "保存中…", {
+      cap: Math.round($("cap").valueAsNumber * 1073741824),
+    });
+  $("clear").onclick = () => updateCache($("clear"), "清空中…", { clear: true });
   $("filter").onchange = render;
   $("quit").onclick = async () => {
     try {
