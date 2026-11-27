@@ -419,12 +419,25 @@ async function runManual(row, cfg, cache, signal, emit, library, shot, preview, 
         clearReplayControl?.();
       }
     }
-  } else if (library.length) {
+  } else {
+    const launchReplay = async (label, hooks) => {
+      try {
+        await launch(hooks);
+        return true;
+      } catch (error) {
+        signal.throwIfAborted();
+        if (error.code !== "ENGINE_REPLAY_EXHAUSTED") throw error;
+        emit({kind:"warning",message:label + " 失败，已跳过 · " + error.message});
+        return false;
+      }
+    };
+    if (!library.length) await launchReplay("批量重放入口", {interact: async () => {}});
     for (let i = checkpoint?.pathIndex ?? 0; i < library.length; i++) {
       const path = library[i];
-      emit({kind:"action",message:"批量重放路径 " + (i+1)});
+      const label = "批量重放路径 " + (i+1);
+      emit({kind:"action",message:label});
       let completed = false;
-      await launch({install: ctx => ctx.addInitScript(installManualActions),
+      const launched = await launchReplay(label, {install: ctx => ctx.addInitScript(installManualActions),
         interact: async (page, observed, attempt) => {
           try {
             await replay(page, path, attempt, emit, observed, lang, cfg, shot);
@@ -432,15 +445,13 @@ async function runManual(row, cfg, cache, signal, emit, library, shot, preview, 
           } catch (error) {
             attempt.throwIfAborted();
             completed = false;
-            emit({kind:"warning",message:"批量重放路径 " + (i+1) + " 失败 · " + error.message.split("\n")[0]});
+            emit({kind:"warning",message:label + " 失败 · " + error.message.split("\n")[0]});
           }
         }});
-      if (completed) replayedPaths++;
+      if (launched && completed) replayedPaths++;
       signal.throwIfAborted();
       if (i + 1 < library.length) checkpoint?.advance(i + 1);
     }
-  } else {
-    await launch({ interact: async () => {} });
   }
   return { clicks:0, replayedPaths, frames, uniqueGET:urls.size };
 }

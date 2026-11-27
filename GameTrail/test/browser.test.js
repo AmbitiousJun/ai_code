@@ -515,3 +515,42 @@ test("WebKit 回放先重试 503，在渲染线程卡死后重建当前环境", 
   assert.ok(events.some(m=>m?.includes("入口加载失败")));
   assert.ok(events.some(m=>m?.includes("无响应")));
 });
+
+test("WebKit 手动批量回放在两次重建后跳过失败路径并继续", {timeout:45000}, async t => {
+  const { runManual } = require("../src/manual");
+  const { webkit } = process.platform === "win32" ? require("webkit-win") : require("playwright");
+  const launchServer = webkit.launchServer.bind(webkit);
+  let browserServer;
+  t.mock.method(webkit, "launchServer", async options => {
+    browserServer = await launchServer(options);
+    return browserServer;
+  });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gt-manual-recovery-"));
+  const cache = new Cache(dir);
+  let entries = 0;
+  const site = http.createServer((req,res) => {
+    if (req.url !== "/") return res.end();
+    entries++;
+    res.writeHead(200, {"content-type":"text/html"});
+    res.end('<button id="go">继续</button>');
+    if (entries <= 3) void browserServer.kill();
+  });
+  await new Promise(resolve => site.listen(0,"127.0.0.1",resolve));
+  t.after(() => { site.close(); cache.db.close(); fs.rmSync(dir,{recursive:true,force:true}); });
+  const cfg = {...defaults,template:"http://127.0.0.1:"+site.address().port,
+    selected:["ios"], explore:true, exploreMode:"manual", waitSeconds:2, quietSeconds:0.1};
+  const paths = [
+    {steps:[{kind:"DOMAction", selector:"#start", name:"开始", route:[]}], frames:[]},
+    {steps:[{kind:"DOMAction", selector:"#go", name:"继续", route:[]}], frames:[]},
+  ];
+  const warnings = [], advanced = [];
+  const result = await runManual({...plan(cfg)[0], phase:"replay"}, cfg, cache, AbortSignal.timeout(35000),
+    event => { if (event.kind === "warning") warnings.push(event.message); },
+    paths, path.join(dir,"end.png"), null, null, {pathIndex:0, advance:index => advanced.push(index)});
+  assert.equal(entries, 4);
+  assert.equal(warnings.filter(message => message.includes("3 秒后从入口重建实例")).length, 2);
+  assert.equal(warnings.filter(message =>
+    message.includes("路径 1 失败，已跳过 · 浏览器重建 2 次后仍失败")).length, 1);
+  assert.deepEqual(advanced, [1]);
+  assert.equal(result.replayedPaths, 1);
+});

@@ -66,6 +66,8 @@ const {capturingMatchFrame} = require("./preview");
 async function runOne(row, cfg, cache, signal, emit, library, shot, onPreviewReady, manual) {
   const progress = {path:0};
   const initialPaths = library.length;
+  const maxRestarts = row.phase === "replay" && row.device.engine === "webkit" && manual ? 2 : Infinity;
+  let restarts = 0;
   while (true) {
     signal.throwIfAborted();
     const recovery = new AbortController();
@@ -75,9 +77,15 @@ async function runOne(row, cfg, cache, signal, emit, library, shot, onPreviewRea
     } catch (error) {
       signal.throwIfAborted();
       if (!recovery.signal.aborted) throw error;
-      emit({kind:"warning", message:recovery.signal.reason.message + "，3 秒后从入口重建实例"});
+      const reason = recovery.signal.reason;
+      if (restarts === maxRestarts) {
+        throw Object.assign(Error(`浏览器重建 ${restarts} 次后仍失败 · ${reason.message}`, {cause:reason}),
+          {code:"ENGINE_REPLAY_EXHAUSTED"});
+      }
+      restarts++;
+      emit({kind:"warning", message:reason.message + "，3 秒后从入口重建实例"});
       await require("node:timers/promises").setTimeout(3000, undefined, {signal});
-      if (row.phase === "record") throw recovery.signal.reason;
+      if (row.phase === "record") throw reason;
       if (row.phase === "discover") library.length = initialPaths;
     }
   }
