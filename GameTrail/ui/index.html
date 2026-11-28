@@ -5,10 +5,12 @@
     content="width=device-width,initial-scale=1"
   /><title>GameTrail · 游戏资源预热</title
   ><link rel="stylesheet" href="/style.css" />
+  <script src="/theme.js"></script>
   <header>
     <div class="brand"><b>↗</b> GameTrail <small id="version"></small></div>
     <span>本地资源预热工作台</span>
-    <button class="secondary" id="quit" style="margin-left: auto">
+    <select id="theme" aria-label="界面主题"><option value="light">浅色</option><option value="dark">深色</option><option value="system">适应系统</option></select>
+    <button class="secondary" id="quit">
       退出程序
     </button>
   </header>
@@ -23,7 +25,7 @@
             rows="3"
           ></textarea></label
         ><label
-          >模板变量 <small>每行一个变量，多个值用逗号分隔</small
+          >模板变量 <small>每行一个变量，多个值用逗号分隔。多变量回放按行从上到下展开，第一行的每个值依次跑完。</small
           ><textarea id="variables" rows="3"></textarea>
         </label>
         <label>主隔离变量<input id="primaryVariable" placeholder="例如 gameId" />
@@ -54,7 +56,7 @@
           ><label
             >框选步骤等待超时（秒）<input id="pixelTimeout" type="number" min="1" max="120" required /></label
           ><label
-            >截图初始最低相似度（%，每 10 秒降 1 个百分点）<input id="pixelSimilarity" type="number" min="1" max="100" required /></label
+            >截图初始最低相似度（%，每 10 秒依次降 1、1、2、2 个百分点，此后每次降 3 个百分点）<input id="pixelSimilarity" type="number" min="1" max="100" required /></label
           ><label
             >每环境最多尝试的函数数 / 按钮路径深度<input
               id="actions"
@@ -68,11 +70,11 @@
             type="checkbox"
           />开启探索与重放</label
         >
-        <label>探索方式<select id="exploreMode">
+        <div class="modeField"><label for="exploreMode-trigger">探索方式</label><select id="exploreMode">
           <option value="manual">手动录入特殊路径，再批量重放</option>
           <option value="source">分析源码，直接调用 iframe 函数</option>
           <option value="buttons">按按钮深度优先探索</option>
-        </select></label>
+        </select></div>
         <p id="estimate"></p>
         <button id="start">启动任务</button>
         <button type="button" class="secondary" id="stop" disabled>停止</button>
@@ -80,18 +82,21 @@
       </form>
       <hr />
       <h2>本地缓存</h2>
-      <p id="usage"></p>
-      <div class="inline">
+      <p id="usage" role="status"></p>
+      <div class="inline cache-controls">
         <input
           id="cap"
           aria-label="缓存容量 GiB"
           type="number"
           min="0"
-          max="100"
           step="any"
-        /><span>GiB</span><button class="secondary" id="save">保存</button
-        ><button class="secondary" id="clear">清空</button>
+          disabled
+        />
+        <span>GiB</span>
+        <button type="button" class="secondary" id="save" disabled>保存</button>
+        <button type="button" class="secondary" id="clear" disabled>清空</button>
       </div>
+      <p id="cacheError" role="alert" hidden></p>
     </aside>
     <section>
       <div class="sectiontitle">
@@ -112,7 +117,7 @@
           <small>请求异常次数</small><strong id="errors">0</strong>
         </article>
       </div>
-      <progress id="progress" max="1" value="0"></progress>
+      <div class="progressTrack"><progress id="progress" aria-label="任务进度" max="1" value="0"></progress><span aria-hidden="true"></span></div>
       <p id="active">等待任务启动</p>
       <p id="paths"></p>
       <section id="manual" hidden aria-label="手动路径录入">
@@ -126,7 +131,7 @@
       </details>
       <div class="sectiontitle">
         <h2>请求时间线</h2>
-        <select id="filter">
+        <select id="filter" aria-label="事件筛选">
           <option value="">全部事件</option>
           <option value="bad">异常</option>
           <option value="action">探索动作</option>
@@ -159,6 +164,7 @@
           <p id="rerunName"></p>
           <p id="rerunHint"></p>
           <div id="rerunFields"></div>
+          <fieldset id="rerecord" hidden><legend>重新录入特殊路径的分组</legend><small>勾选的分组会从入口重新录入。录入完毕后替换这些分组的旧路径。</small><div id="rerecordChoices"></div></fieldset>
           <p id="rerunError" role="alert"></p>
           <button type="button" id="rerunCancel" class="secondary">取消</button>
           <button type="submit" id="rerunStart">保存并从头重跑</button>

@@ -4,6 +4,14 @@ const create = (tag, text) => {
   if (text !== undefined) el.textContent = text;
   return el;
 };
+function resourceLink(url) {
+  if (!/^https?:\/\//i.test(url)) return document.createTextNode(url || "");
+  const link = create("a", url);
+  link.href = url;
+  link.target = "_blank";
+  link.rel = "noopener noreferrer";
+  return link;
+}
 async function api(route, data) {
   const r = await fetch(
     route,
@@ -46,13 +54,16 @@ function replayConcurrency() {
   return input.value === "" ? null : input.valueAsNumber;
 }
 function config() {
-  const variables = {};
+  const variables = Object.create(null);
+  const variableOrder = [];
   for (const line of $("variables")
     .value.split("\n")
     .filter((x) => x.trim())) {
     const eq = line.indexOf("=");
     if (eq < 1) throw Error("变量格式示例：gameId=demo-a,demo-b");
-    variables[line.slice(0, eq).trim()] = line
+    const key = line.slice(0, eq).trim();
+    if (!Object.hasOwn(variables, key)) variableOrder.push(key);
+    variables[key] = line
       .slice(eq + 1)
       .split(/[,，]/)
       .map((x) => x.trim())
@@ -61,6 +72,7 @@ function config() {
   return {
     template: $("template").value.trim(),
     variables,
+    variableOrder,
     primaryVariable: $("primaryVariable").value.trim(),
     selected: selected(),
     replayConcurrency: replayConcurrency(),
@@ -127,18 +139,9 @@ function render() {
     tr.append(
       create("td", beijingTime.format(new Date(e.time))),
       s,
-      create(
-        "td",
-        "#" +
-          e.run +
-          " " +
-          (e.method || "") +
-          " " +
-          (e.url || "") +
-          " " +
-          (e.message || ""),
-      ),
+      create("td", "#" + e.run + " " + (e.method || "") + " "),
     );
+    tr.lastElementChild.append(resourceLink(e.url), " " + (e.message || ""));
     if (e.diagnostic) {
       const a = create("a"," 查看诊断图"); a.href = "/reports/"+currentId+"/"+e.diagnostic; a.target = "_blank"; tr.lastElementChild.append(a);
     }
@@ -208,8 +211,11 @@ async function report(id) {
   }
   const list = create("details");
   list.append(create("summary", "成功资源清单（" + j.resources.length + "）"));
-  for (const s of j.resources)
-    list.append(create("div", s.sources.join(", ") + " · " + s.url));
+  for (const s of j.resources) {
+    const item = create("div", s.sources.join(", ") + " · ");
+    item.append(resourceLink(s.url));
+    list.append(item);
+  }
   box.append(list);
 }
 function reportBoxes() {
@@ -279,6 +285,7 @@ async function refreshFrame(card, key) {
     img.src = url;
     await img.decode();
     if (card.controller.signal.aborted) return;
+    card.time = Number(response.headers.get("X-Frame-Time"));
     card.frame.replaceChildren(img);
     if (card.url) URL.revokeObjectURL(card.url);
     card.url = url;
@@ -303,11 +310,13 @@ function updatePreview(job) {
       if (!card) {
         const el = create("figure"), caption = create("figcaption", "#" + instance.run + " · " + instance.title);
         const frame = create("div", "等待窗口画面…");
+        caption.title = caption.textContent;
         el.append(caption,frame);
         $("screens").append(el);
         card = {el,caption,frame,controller:new AbortController(),next:0};
         previewCards.set(key,card);
       }
+      if (card.time) card.caption.textContent = "#" + instance.run + " · " + instance.title + " · 画面距今 " + Math.max(0,Math.floor((Date.now()-card.time)/1000)) + " 秒";
       if (!card.busy && Date.now() >= card.next) refreshFrame(card,key);
     }
   }
@@ -364,8 +373,24 @@ async function editRerun(task) {
     ? "按 " + saved.primaryVariable + " 复用已录路径。"
     : "按原变量组合和机型复用已录路径。") + "没有对应路径的环境只加载入口。开始后将重置此任务的进度。";
   $("rerunError").textContent = "";
+  $("rerecord").hidden = !(saved.manual && saved.primaryVariable);
+  const choices = $("rerecordChoices");
+  choices.replaceChildren();
+  function renderGroups(input) {
+    const selected = new Set([...choices.querySelectorAll(":checked")].map(box => box.value));
+    choices.replaceChildren();
+    for (const value of new Set(input.value.split("\n").map(s => s.trim()).filter(Boolean))) {
+      const label = create("label"), box = create("input");
+      box.type = "checkbox";
+      box.value = value;
+      box.checked = selected.has(value);
+      label.append(box, " " + value);
+      choices.append(label);
+    }
+  }
   const keys = new Set([...saved.template.matchAll(/\{([\w-]+)\}/g)].map(match => match[1]));
-  for (const key of keys) {
+  for (const key of new Set([...(saved.variableOrder ?? Object.keys(saved.variables)), ...keys])) {
+    if (!keys.has(key)) continue;
     const label = create("label", key), input = create("textarea");
     input.name = key;
     input.rows = 3;
@@ -373,6 +398,10 @@ async function editRerun(task) {
     input.value = saved.variables[key].join("\n");
     label.append(create("small", "每行一个值"), input);
     fields.append(label);
+    if (saved.manual && key === saved.primaryVariable) {
+      renderGroups(input);
+      input.oninput = () => renderGroups(input);
+    }
   }
   $("rerunCancel").onclick = () => dialog.close();
   $("rerunForm").onsubmit = async event => {
@@ -384,7 +413,7 @@ async function editRerun(task) {
     }
     $("rerunStart").disabled = true;
     try {
-      await api("/api/replays/start", {id:task.id, mode:"all", variables, replayConcurrency:replayConcurrency()});
+      await api("/api/replays/start", {id:task.id, mode:"all", variables, rerecord:[...choices.querySelectorAll(":checked")].map(box => box.value), replayConcurrency:replayConcurrency()});
       replayViewKey = "";
       dialog.close();
     } catch (e) {
@@ -443,20 +472,52 @@ async function refreshReplays(job) {
   }
   replaySelection();
 }
+let cacheReady = false;
+let cacheBusy = false;
+let cacheRevision = 0;
+function renderCache(c) {
+  const usage = (c.bytes / 1048576).toFixed(1) +
+    " MiB / " + (c.cap / 1073741824).toFixed(2) + " GiB · " + c.entries + " 个文件";
+  if ($("usage").textContent !== usage) $("usage").textContent = usage;
+  if (!cacheReady) {
+    $("cap").value = c.cap / 1073741824;
+    $("cap").disabled = $("save").disabled = $("clear").disabled = false;
+    cacheReady = true;
+  }
+}
+async function updateCache(button, label, data) {
+  if (!cacheReady || cacheBusy) return;
+  const save = $("save");
+  const clear = $("clear");
+  cacheBusy = true;
+  cacheRevision++;
+  save.disabled = clear.disabled = true;
+  const previous = button.textContent;
+  button.textContent = label;
+  button.setAttribute("aria-busy", "true");
+  const error = $("cacheError");
+  error.hidden = true;
+  error.textContent = "";
+  try {
+    const summary = await api("/api/cache", data);
+    if (button.isConnected) renderCache(summary);
+  } catch (e) {
+    error.hidden = false;
+    error.textContent = e.message;
+  } finally {
+    cacheRevision++;
+    cacheBusy = false;
+    button.textContent = previous;
+    button.removeAttribute("aria-busy");
+    save.disabled = clear.disabled = false;
+  }
+}
 async function poll() {
   try {
-    const { job: j, cache: c, replayRevision } = await api("/api/state?after=" + seq);
-    $("usage").textContent =
-      (c.bytes / 1048576).toFixed(1) +
-      " MiB / " +
-      (c.cap / 1073741824).toFixed(2) +
-      " GiB · " +
-      c.entries +
-      " 个文件";
-    if (!$("cap").dataset.ready) {
-      $("cap").value = c.cap / 1073741824;
-      $("cap").dataset.ready = "1";
-    }
+    const revision = cacheRevision;
+    const { job: j, cache: c, replayRevision } = await api("/api/state?compact=1&after=" + seq);
+    if (!$("status")) return;
+    if (!cacheBusy && revision === cacheRevision) renderCache(c);
     const key = replayRevision + "/" + (j?.status ?? "");
     if (key !== replayViewKey) {
       await refreshReplays(j);
@@ -490,6 +551,9 @@ async function poll() {
       }[j.status];
       $("progress").max = j.total;
       $("progress").value = j.done;
+      const track = $("progress").parentElement;
+      track.style.setProperty("--done", Math.min(100, 100 * j.done / Math.max(1, j.total)) + "%");
+      track.classList.toggle("running", j.status === "running");
       $("stop").disabled = j.status !== "running";
       $("start").disabled = j.status === "running";
       if (j.status !== lastStatus && j.status !== "running") {
@@ -504,8 +568,85 @@ async function poll() {
     if ($("status")) setTimeout(poll, 600);
   }
 }
+function themedSelect(select) {
+  const wrap = document.createElement("div");
+  wrap.className = "picker";
+  select.after(wrap);
+  select.hidden = true;
+  const trigger = document.createElement("button");
+  trigger.type = "button";
+  trigger.id = select.id + "-trigger";
+  trigger.setAttribute("aria-haspopup", "listbox");
+  trigger.setAttribute("aria-expanded", "false");
+  const label = select.getAttribute("aria-label") || "探索方式";
+  const menu = document.createElement("div");
+  menu.id = select.id + "-menu";
+  menu.setAttribute("role", "listbox");
+  menu.setAttribute("aria-label", label);
+  trigger.setAttribute("aria-controls", menu.id);
+  menu.hidden = true;
+  wrap.append(trigger, menu);
+  function close() {
+    menu.hidden = true;
+    trigger.setAttribute("aria-expanded", "false");
+  }
+  function open() {
+    menu.hidden = false;
+    trigger.setAttribute("aria-expanded", "true");
+    menu.children[select.selectedIndex].focus();
+  }
+  function sync() {
+    trigger.textContent = select.selectedOptions[0].text;
+    trigger.setAttribute("aria-label", label + "，" + trigger.textContent);
+    Array.from(menu.children).forEach((item, index) =>
+      item.setAttribute("aria-selected", String(index === select.selectedIndex)));
+  }
+  for (const option of select.options) {
+    const item = document.createElement("button");
+    item.type = "button";
+    item.tabIndex = -1;
+    item.setAttribute("role", "option");
+    item.textContent = option.text;
+    item.onclick = () => {
+      select.value = option.value;
+      select.dispatchEvent(new Event("input", {bubbles:true}));
+      select.dispatchEvent(new Event("change", {bubbles:true}));
+      close();
+      trigger.focus();
+    };
+    menu.append(item);
+  }
+  select.addEventListener("change", sync);
+  select.addEventListener("input", sync);
+  sync();
+  trigger.onclick = () => menu.hidden ? open() : close();
+  wrap.onkeydown = e => {
+    if (e.key === "Escape" && !menu.hidden) {
+      close();
+      trigger.focus();
+    } else if (["ArrowDown","ArrowUp","Home","End"].includes(e.key)) {
+      e.preventDefault();
+      if (menu.hidden) return open();
+      const items = Array.from(menu.children), current = items.indexOf(document.activeElement);
+      const index = e.key === "Home" ? 0 : e.key === "End" ? items.length - 1 :
+        (current + (e.key === "ArrowUp" ? -1 : 1) + items.length) % items.length;
+      items[index].focus();
+    }
+  };
+  wrap.onfocusout = e => { if (!wrap.contains(e.relatedTarget)) close(); };
+  document.addEventListener("pointerdown", e => { if (!wrap.contains(e.target)) close(); });
+}
+
 async function init() {
   const data = await api("/api/config");
+  applyTheme(data.theme);
+  $("theme").value = data.theme;
+  $("theme").onchange = async () => {
+    const theme = $("theme").value;
+    applyTheme(theme);
+    localStorage.setItem("gametrail-theme",theme);
+    try { await api("/api/theme",{theme}); } catch (error) { show(error); }
+  };
   $("version").textContent = "v" + data.version;
   $("history").onchange = updateSelection;
   $("selectAll").onchange = () => {
@@ -528,14 +669,15 @@ async function init() {
   const s = data.settings;
   for (const k of ["template", "waitSeconds", "quietSeconds", "pixelTimeout", "pixelSimilarity", "actions"])
     $(k).value = s[k] ?? (k === "quietSeconds" ? 1 : "");
-  $("variables").value = Object.entries(s.variables)
-    .map(([k, v]) => k + "=" + v.join(","))
+  $("variables").value = [...new Set([...(s.variableOrder ?? []), ...Object.keys(s.variables)])]
+    .filter(k => Object.hasOwn(s.variables,k)).map(k => k + "=" + s.variables[k].join(","))
     .join("\n");
   $("primaryVariable").value = s.primaryVariable ?? (s.template.includes("{gameId}") ? "gameId" : "");
   $("custom").value = JSON.stringify(s.custom, null, 2);
   $("explore").checked = s.explore;
   $("exploreMode").value = s.exploreMode || "manual";
   $("replayConcurrency").value = s.replayConcurrency ?? "";
+  for (const select of document.querySelectorAll("select")) themedSelect(select);
   devices(s.selected);
   $("custom").onchange = () => {
     try {
@@ -561,10 +703,10 @@ async function init() {
   };
   $("stop").onclick = () => api("/api/stop", {}).catch(show);
   $("save").onclick = () =>
-    api("/api/cache", {
-      cap: Math.round(Number($("cap").value) * 1073741824),
-    }).catch(show);
-  $("clear").onclick = () => api("/api/cache", { clear: true }).catch(show);
+    updateCache($("save"), "保存中…", {
+      cap: Math.round($("cap").valueAsNumber * 1073741824),
+    });
+  $("clear").onclick = () => updateCache($("clear"), "清空中…", { clear: true });
   $("filter").onchange = render;
   $("quit").onclick = async () => {
     try {

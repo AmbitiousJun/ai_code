@@ -18,6 +18,8 @@ const root =
       ? "Library/Application Support/GameTrail"
       : ".gametrail",
   );
+const themeFile = path.join(root, "theme.json");
+let theme = fs.existsSync(themeFile) ? JSON.parse(fs.readFileSync(themeFile, "utf8")) : "light";
 const reports = path.join(root, "reports"),
   settings = path.join(root, "settings.json");
 fs.mkdirSync(reports, { recursive: true });
@@ -44,17 +46,21 @@ function openUi(url) {
   }
 }
 const cache = new Cache(path.join(root, "cache"));
+const {cachedPreview, captureMatchFrame} = require("./preview");
 const previews = new Map();
 let current = null,
   ctrl = null;
 const {ReplayStore} = require("./replay-store");
 const replayStore = new ReplayStore(path.join(root, "replays.sqlite"));
 let replayRevision = 0;
-function start(cfg, saved, full = false) {
+function start(cfg, saved, full = false, rerecord = []) {
   delete cfg.labels;
   delete cfg.extraGets;
   if (current?.status === "running") throw Error("已有任务正在运行");
-  const planned = plan(cfg);
+  // Older checkpoints use environment indexes from the primary-first plan.
+  const legacyOrder = saved && !full && !cfg.variableOrder;
+  if (!legacyOrder) cfg.variableOrder ??= Object.keys(saved?.config.variables ?? cfg.variables);
+  const planned = plan(cfg, legacyOrder);
   const firstReplay = planned.findIndex(row => row.phase === "replay");
   const startRow = saved && !full ? saved.rowIndex : 0;
   const rows = saved ? planned.slice(firstReplay + startRow).map((row,i) => ({
@@ -66,21 +72,32 @@ function start(cfg, saved, full = false) {
   let groups = saved?.groups ?? new Map();
   if (saved && !rows[0].primary && cfg.recordedVariables) {
     // Legacy independent environments are numbered in the original plan's order.
-    const identity = row => JSON.stringify([row.device.id, row.vars]);
-    const original = plan({...cfg, variables:cfg.recordedVariables});
+    const identity = row => JSON.stringify([row.device.id, Object.keys(row.vars).sort().map(k => [k,row.vars[k]])]);
+    const original = plan({...cfg, variables:cfg.recordedVariables, variableOrder:cfg.recordedVariableOrder}, !cfg.recordedVariableOrder);
     const byEnvironment = new Map(original.filter(row => row.phase === "replay")
       .map(row => [identity(row), saved.groups.get(row.group)]));
     groups = new Map(planned.slice(firstReplay).map(row => [row.group, byEnvironment.get(identity(row)) ?? []]));
   }
+  if (!Array.isArray(rerecord)) throw Error("重录分组格式无效");
+  const selectedGroups = new Set(rerecord);
+  const recordings = planned.filter(row => row.phase === "record" && row.primary && selectedGroups.has(row.group));
+  if (selectedGroups.size && (!saved || !full || recordings.length !== selectedGroups.size))
+    throw Error("请选择本次全量重跑中的手动录入分组");
+  const replayTotal = rows.length;
+  if (recordings.length) {
+    groups = new Map(groups);
+    for (const row of recordings) groups.set(row.group, []);
+  }
+  const scheduled = recordings.concat(rows);
   const id = new Date().toISOString().replace(/[:.]/g, "-"),
     dir = path.join(reports, id);
   fs.mkdirSync(dir);
   if (!saved) fs.writeFileSync(settings, JSON.stringify(cfg, null, 2));
-  if (saved && full) replayStore.restart(saved.id, cfg, rows.length);
+  if (saved && full && !recordings.length) replayStore.restart(saved.id, cfg, replayTotal);
   current = {
     id,
     status: "running",
-    total: rows.length,
+    total: scheduled.length,
     done: 0,
     active: "",
     events: [],
@@ -120,7 +137,7 @@ function start(cfg, saved, full = false) {
   };
   (async () => {
     async function executeRow(i) {
-      const row = rows[i];
+      const row = scheduled[i];
       const run = i + 1,
         label = [Object.values(row.vars).join(" / "), row.device.name]
           .filter(Boolean)
@@ -178,7 +195,7 @@ function start(cfg, saved, full = false) {
         };
       }
       const extraArgs = isManual ? [manualPrompt, checkpoint] : [];
-      const capturePreview = capture => { previews.set(run, { jobId: id, run, capture }); };
+      const capturePreview = capture => { previews.set(run, { jobId: id, run, read:cachedPreview(capture) }); };
       try {
         Object.assign(
           summary,
@@ -188,7 +205,7 @@ function start(cfg, saved, full = false) {
       } catch (e) {
         // runManual handles individual replay failures. A checkpoint failure
         // must stop scheduling so the next attempt resumes at the saved path.
-        if (checkpoint && library.length && !signal.aborted) throw e;
+        if ((checkpoint || (saved && row.phase === "record")) && !signal.aborted) throw e;
         summary.status = signal.aborted ? "取消" : "失败";
         summary.error = e.message;
         emit({ kind: "warning", message: e.message.split("\n")[0] });
@@ -206,14 +223,19 @@ function start(cfg, saved, full = false) {
       job.done++;
     }
     // Recording and discovery must finish before dependent environments start.
-    for (let i = 0; i < rows.length && !signal.aborted;) {
-      const phase = rows[i].phase;
+    for (let i = 0; i < scheduled.length && !signal.aborted;) {
+      if (recordings.length && i === recordings.length) {
+        replayStore.restart(saved.id, cfg, replayTotal, groups);
+        replayRevision++;
+      }
+      const phase = scheduled[i].phase;
       if (phase !== "load" && phase !== "replay") {
         await executeRow(i++);
         continue;
       }
       let end = i + 1;
-      while (end < rows.length && rows[end].phase === phase) end++;
+      while (end < scheduled.length && scheduled[end].phase === phase &&
+        (phase !== "replay" || scheduled[end].batch === scheduled[i].batch)) end++;
       const worker = async () => {
         try {
           while (!signal.aborted && i < end) await executeRow(i++);
@@ -282,11 +304,12 @@ async function body(req) {
   }
   return JSON.parse(raw || "{}");
 }
-function state(after) {
+function state(after, compact) {
   if (!current) return null;
-  const { events, success, ...s } = current;
+  const { events, success, runs, ...s } = current;
   return {
     ...s,
+    ...(compact ? {} : { runs }),
     success: success.size,
     events: events.filter((e) => e.seq > after).slice(0, 400),
   };
@@ -314,6 +337,7 @@ const server = http.createServer(async (req, res) => {
       const data = await body(req);
       if (p === "/api/start") {
         delete data.recordedVariables;
+        delete data.recordedVariableOrder;
         return json(start({ ...defaults, ...data }));
       }
       if (p === "/api/replays/start") {
@@ -325,11 +349,14 @@ const server = http.createServer(async (req, res) => {
           if (data.mode !== "all") throw Error("只有全量重跑可以调整模板变量");
           if (!data.variables || typeof data.variables !== "object" || Array.isArray(data.variables))
             throw Error("模板变量格式无效");
-          if (!(cfg.primaryVariable ?? (cfg.template.includes("{gameId}") ? "gameId" : "")))
-            cfg.recordedVariables ??= cfg.variables;
           cfg.variables = data.variables;
         }
-        return json(start(cfg, task, data.mode === "all"));
+        const primary = cfg.primaryVariable ?? (cfg.template.includes("{gameId}") ? "gameId" : "");
+        if (data.mode === "all" && !primary && !cfg.recordedVariables) {
+          cfg.recordedVariables = task.config.variables;
+          cfg.recordedVariableOrder = task.config.variableOrder;
+        }
+        return json(start(cfg, task, data.mode === "all", data.rerecord));
       }
       if (p === "/api/replays/rename" || p === "/api/replays/delete") {
         if (p.endsWith("/rename")) replayStore.rename(data.id, data.name);
@@ -390,10 +417,19 @@ const server = http.createServer(async (req, res) => {
           fs.rmSync(path.join(reports, id), { recursive: true });
         return json({ ok: true });
       }
+      if (p === "/api/theme") {
+        if (!["light","dark","system"].includes(data.theme)) throw Error("主题无效");
+        fs.writeFileSync(themeFile, JSON.stringify(data.theme));
+        theme = data.theme;
+        return json({theme});
+      }
       if (p === "/api/cache") {
-        if (data.clear) cache.clear();
-        else cache.resize(data.cap);
-        return json(cache.stats());
+        try {
+          return json(await (data.clear ? cache.clear() : cache.resize(data.cap)));
+        } catch (e) {
+          if (e.code === "CACHE_BUSY") return json({ error: e.message }, 409);
+          throw e;
+        }
       }
     }
     if (req.method === "GET" && p === "/api/record-freeze") {
@@ -401,9 +437,9 @@ const server = http.createServer(async (req, res) => {
       const page = prompt?.recordPage;
       if (!page || !prompt.view?.session || prompt.view.token !== u.searchParams.get("token"))
         return json({error:"录制已结束"}, 409);
-      const image = await page.screenshot({type:"png", scale:"css", timeout:3000});
+      const image = await captureMatchFrame(page, 3000);
       if (prompt.recordPage !== page) return json({error:"录制已结束"}, 409);
-      res.writeHead(200, {"Content-Type":"image/png","Cache-Control":"no-store"});
+      res.writeHead(200, {"Content-Type":"image/jpeg","Cache-Control":"no-store"});
       return res.end(image);
     }
     if (p === "/api/record-state") {
@@ -416,17 +452,19 @@ const server = http.createServer(async (req, res) => {
       const run = Number(u.searchParams.get("run"));
       const frame = previews.get(run);
       const matches = frame && frame.jobId === u.searchParams.get("job");
-      const jpeg = matches && await frame.capture();
+      const recording = manualPrompt?.view?.session && u.searchParams.get("session") === manualPrompt.view.session;
+      const jpeg = matches && !ctrl.signal.aborted && frame.read(recording ? 100 : 1000);
       res.setHeader("Cache-Control", "no-store");
       if (!jpeg || frame !== previews.get(run) || ctrl.signal.aborted) {
         res.writeHead(204);
         return res.end();
       }
-      res.writeHead(200, { "Content-Type": "image/jpeg" });
-      return res.end(jpeg);
+      res.writeHead(200, { "Content-Type": "image/jpeg", "X-Frame-Time": String(jpeg.time) });
+      return res.end(jpeg.bytes);
     }
     if (p === "/api/config") {
       return json({
+        theme,
         version: require("../package.json").version,
         presets,
         settings: fs.existsSync(settings)
@@ -437,7 +475,7 @@ const server = http.createServer(async (req, res) => {
     if (p === "/api/state")
       return json({
         replayRevision,
-        job: state(Number(u.searchParams.get("after")) || 0),
+        job: state(Number(u.searchParams.get("after")) || 0, u.searchParams.has("compact")),
         cache: cache.stats(),
       });
     if (p === "/api/replays") return json(replayStore.list());
@@ -454,7 +492,7 @@ const server = http.createServer(async (req, res) => {
         : p.endsWith(".json")
           ? "application/json"
           : "application/x-ndjson";
-    } else if (["/", "/record.html", "/record.js", "/app.js", "/style.css"].includes(p)) {
+    } else if (["/", "/record.html", "/record.js", "/app.js", "/theme.js", "/style.css"].includes(p)) {
       file = path.join(
         __dirname,
         "../ui",

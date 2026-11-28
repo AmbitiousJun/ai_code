@@ -30,6 +30,7 @@ test("浏览器初始化时静音 Chromium 和 WebKit 子 frame", async (t) => {
           const session = await page.context().newCDPSession(page);
           const command = await session.send("Browser.getBrowserCommandLine");
           assert.ok(command.arguments.includes("--mute-audio"));
+          if (process.platform === "win32") assert.ok(command.arguments.includes("--headless=new"));
         } else {
           const audio = page.frameLocator("iframe").locator("audio");
           assert.equal(await audio.evaluate(element => {
@@ -127,7 +128,6 @@ test("重新载入时复用 fetch 游戏资源，遵守有效期和隐私限制"
   const assets = ["/sound.mp3", "/bundle.4dab3.zip", "/plain.zip", "/private.8052e.png"];
   const counts = new Map();
   const caches = [];
-  const forcedReloads = new Set();
   const server = http.createServer((req, res) => {
     if (req.url === "/") {
       res.setHeader("content-type", "text/html");
@@ -142,7 +142,6 @@ test("重新载入时复用 fetch 游戏资源，遵守有效期和隐私限制"
         load();
       </script>`);
     }
-    if (req.headers["cache-control"]?.includes("no-cache")) forcedReloads.add(req.url);
     counts.set(req.url, (counts.get(req.url) || 0) + 1);
     if (req.url === assets[0]) res.setHeader("cache-control", "max-age=300");
     if (req.url === assets[3]) res.setHeader("cache-control", "no-store");
@@ -155,7 +154,6 @@ test("重新载入时复用 fetch 游戏资源，遵守有效期和隐私限制"
     const cache = new Cache(path.join(dir, id));
     caches.push(cache);
     counts.clear();
-    forcedReloads.clear();
     const cfg = {...defaults, selected:[id], template:"http://127.0.0.1:" + server.address().port,
       explore:false, waitSeconds:2};
     const events = [];
@@ -163,7 +161,7 @@ test("重新载入时复用 fetch 游戏资源，遵守有效期和隐私限制"
       [], path.join(dir, id + ".png"));
     for (const [i, asset] of assets.entries()) {
       // Playwright's WebKit sends no-cache when request interception is active.
-      const expectHit = i < 2 && !(id === "ios" && forcedReloads.has(asset));
+      const expectHit = i < 2;
       assert.equal(counts.get(asset), expectHit ? 1 : 2, id + asset);
       assert.equal(events.some(e => e.url?.endsWith(asset) && e.source === "cache"), expectHit);
     }
@@ -244,7 +242,7 @@ test("隔离变量优先分组，无 GET 分支和防连续点击，跨语言重
   const cfg = { ...defaults, template: "http://127.0.0.1:" + server.address().port + "/?lang={lang}&game={game}",
     primaryVariable: "game", variables: {lang:["zh","en"], game:["a","b"]}, actions: 3, waitSeconds: 1 };
   const rows = plan(cfg);
-  assert.deepEqual(rows.map(r => [r.group, r.phase]), [["a","discover"],["a","replay"],["a","replay"],["b","discover"],["b","replay"],["b","replay"]]);
+  assert.deepEqual(rows.map(r => [r.group, r.phase]), [["a","discover"],["a","replay"],["b","discover"],["b","replay"],["a","replay"],["b","replay"]]);
   assert.throws(() => plan({...cfg, primaryVariable:"absent"}));
   for (const group of ["a","b"]) {
     const paths = [];
@@ -492,4 +490,67 @@ test("Windows WebKit 在 TLS 握手中发送含下划线的原始 SNI", {
   } finally {
     await browser.close();
   }
+});
+
+test("WebKit 回放先重试 503，在渲染线程卡死后重建当前环境", {timeout:90000}, async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gt-recovery-"));
+  const cache = new Cache(dir);
+  let entries = 0;
+  const site = http.createServer((req,res) => {
+    if (req.url !== "/") return res.end();
+    entries++;
+    res.writeHead(entries === 1 ? 503 : 200, {"content-type":"text/html"});
+    res.end(entries === 2 ? "<script>while(true){}</script>" : "<p>ready</p>");
+  });
+  await new Promise(resolve => site.listen(0,"127.0.0.1",resolve));
+  t.after(() => { site.close(); cache.db.close(); fs.rmSync(dir,{recursive:true,force:true}); });
+  const cfg = {...defaults,template:"http://127.0.0.1:"+site.address().port,
+    selected:["ios"], explore:false, waitSeconds:2, quietSeconds:0.1};
+  const events = [];
+  await runOne({...plan(cfg)[0], phase:"replay"},cfg,cache,new AbortController().signal,
+    e=>events.push(e.message),[],path.join(dir,"end.png"),null,{
+      async interact(page) { assert.equal(await page.locator("p").innerText({timeout:60000}),"ready"); }
+    });
+  assert.equal(entries,3);
+  assert.ok(events.some(m=>m?.includes("入口加载失败")));
+  assert.ok(events.some(m=>m?.includes("无响应")));
+});
+
+test("WebKit 手动批量回放在两次重建后跳过失败路径并继续", {timeout:45000}, async t => {
+  const { runManual } = require("../src/manual");
+  const { webkit } = process.platform === "win32" ? require("webkit-win") : require("playwright");
+  const launchServer = webkit.launchServer.bind(webkit);
+  let browserServer;
+  t.mock.method(webkit, "launchServer", async options => {
+    browserServer = await launchServer(options);
+    return browserServer;
+  });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gt-manual-recovery-"));
+  const cache = new Cache(dir);
+  let entries = 0;
+  const site = http.createServer((req,res) => {
+    if (req.url !== "/") return res.end();
+    entries++;
+    res.writeHead(200, {"content-type":"text/html"});
+    res.end('<button id="go">继续</button>');
+    if (entries <= 3) void browserServer.kill();
+  });
+  await new Promise(resolve => site.listen(0,"127.0.0.1",resolve));
+  t.after(() => { site.close(); cache.db.close(); fs.rmSync(dir,{recursive:true,force:true}); });
+  const cfg = {...defaults,template:"http://127.0.0.1:"+site.address().port,
+    selected:["ios"], explore:true, exploreMode:"manual", waitSeconds:2, quietSeconds:0.1};
+  const paths = [
+    {steps:[{kind:"DOMAction", selector:"#start", name:"开始", route:[]}], frames:[]},
+    {steps:[{kind:"DOMAction", selector:"#go", name:"继续", route:[]}], frames:[]},
+  ];
+  const warnings = [], advanced = [];
+  const result = await runManual({...plan(cfg)[0], phase:"replay"}, cfg, cache, AbortSignal.timeout(35000),
+    event => { if (event.kind === "warning") warnings.push(event.message); },
+    paths, path.join(dir,"end.png"), null, null, {pathIndex:0, advance:index => advanced.push(index)});
+  assert.equal(entries, 4);
+  assert.equal(warnings.filter(message => message.includes("3 秒后从入口重建实例")).length, 2);
+  assert.equal(warnings.filter(message =>
+    message.includes("路径 1 失败，已跳过 · 浏览器重建 2 次后仍失败")).length, 1);
+  assert.deepEqual(advanced, [1]);
+  assert.equal(result.replayedPaths, 1);
 });

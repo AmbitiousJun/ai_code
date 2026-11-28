@@ -9,6 +9,26 @@ const { plan, defaults } = require("../src/config");
 const { Cache } = require("../src/cache");
 const { chromium } = require("playwright");
 
+test("手动回放立即检查下一回调，未就绪时重试并只成功调用一次", async () => {
+  const { replay } = require("../src/manual");
+  const calls = [];
+  let attempts = 0;
+  const frame = {evaluate: async (_, step) => {
+    if (step.name === "second" && ++attempts === 1) return false;
+    calls.push(step.name);
+    return true;
+  }};
+  const page = new (require("node:events").EventEmitter)();
+  page.mainFrame = () => frame;
+  const steps = ["first", "second"].map(name => ({ name, kind:"CocosBinding", route:[] }));
+  const active = new Set(["slow download"]);
+  await replay(page, {steps, frames:[]}, AbortSignal.timeout(3000), event => {
+    if (event.message.includes("第 2 步")) active.clear();
+  }, {active, paths:new Set(), lastGET:0, quietMs:0});
+  assert.equal(attempts, 2);
+  assert.deepEqual(calls, ["first", "second"]);
+});
+
 test("手动任务先录完两组，多路径从独立入口试播，无标识操作后继续录制，跳过组仍加载", async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(),"gt-manual-"));
   const cache = new Cache(dir);
@@ -34,10 +54,12 @@ test("手动任务先录完两组，多路径从独立入口试播，无标识�
   assert.deepEqual(rows.map(r=>r.phase),["record","record","replay","replay","replay","replay"]);
   let browser, capture, previewPage;
   const headless = [];
-  const launch = chromium.launch.bind(chromium);
-  t.mock.method(chromium,"launch",async opts => {
+  const launch = chromium.launchServer.bind(chromium);
+  const connect = chromium.connect.bind(chromium);
+  t.mock.method(chromium,"connect",async (...args) => browser = await connect(...args));
+  t.mock.method(chromium,"launchServer",async opts => {
     headless.push(opts.headless);
-    return browser = await launch(opts);
+    return launch(opts);
   });
   const signal = new AbortController().signal;
   const groups = new Map(), events = [];
@@ -80,7 +102,7 @@ test("手动任务先录完两组，多路径从独立入口试播，无标识�
           }
           await previewPage.evaluate(() => { window.previewMarker = "preview"; });
         }
-        if (command === "trial") { assert.equal(library.length,2); interruptTrial = true; }
+        if (command === "trial") { assert.equal(library.length,2,view.note); interruptTrial = true; }
         prompt.submit({token:prompt.view.token,action:command,index:1});
       }
       return pending;
@@ -93,6 +115,7 @@ test("手动任务先录完两组，多路径从独立入口试播，无标识�
         prompt.submit({token:prompt.view.token,action:"rerecord"});
       }
     },library,path.join(dir,"end.png"),fn => { capture = fn; },prompt);
+    assert.equal(browser.isConnected(), false, "环境结束后浏览器已关闭");
     if (row.phase === "replay") assert.equal(result.frames,row.group==="2"?3:0);
   }
   assert.deepEqual(groups.get("2").map(p=>p.steps[0].selector),["button[id=help]","button[id=bonus]"]);
@@ -152,46 +175,149 @@ test("框选动作等待唯一图案，超时跳过，出现后点击当前位�
     assert.ok(events.some(e=>e.message.includes("像素图")));
   } finally {await browser.close();}
 });
+test("Android 截图回放识别遮罩拦截，重新定位齿轮且仅重试一次", async () => {
+  const { replay } = require("../src/manual");
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage({hasTouch:true, isMobile:true, viewport:{width:180,height:160}});
+    await page.setContent('<meta name="viewport" content="width=device-width"><style>*{margin:0}</style><canvas width="180" height="160"></canvas>');
+    const samples = await page.evaluate(() => {
+      const canvas = document.querySelector("canvas"), ctx = canvas.getContext("2d");
+      class Node { constructor(name) { this.name=name; } dispatchEvent() {} }
+      window.cc = {Node,game:{canvas},sys:{os:"Android"}};
+      const mask=new Node("ScrollForMask"),gear=new Node("gear"),infoNode=new Node("info");
+      window.originalDispatch=Node.prototype.dispatchEvent;
+      window.inputs = [];
+      function draw(x,color) {
+        ctx.fillStyle = color;
+        ctx.fillRect(x,30,20,20);
+        ctx.fillStyle = "#eee";
+        ctx.fillRect(x,30,8,8);
+        return Array.from(ctx.getImageData(x,30,20,20).data).filter((_,i) => i%4 !== 3);
+      }
+      window.resetGear = () => {ctx.clearRect(0,0,180,160); draw(20,"#b32"); window.inputs=[]; window.gearX=20; window.mask=true;};
+      const info = draw(100,"#259");
+      window.resetGear();
+      let receiver;
+      canvas.addEventListener("touchstart", e => {
+        const x = e.changedTouches[0].clientX;
+        receiver = window.mask ? mask : Math.abs(x-window.gearX-10)<10 ? gear : x>100 ? infoNode : null;
+        receiver?.dispatchEvent({type:"touch-start"});
+      });
+      canvas.addEventListener("touchend", () => {
+        receiver?.dispatchEvent({type:"touch-end"});
+        window.inputs.push(receiver?.name);
+        if (receiver === mask && !window.persistent) {
+          window.mask=false;
+          ctx.clearRect(0,0,180,160);
+          window.gearX=60;
+          draw(window.gearX,"#b32");
+        }
+        if (receiver === gear) draw(100,"#259");
+      });
+      return [draw(20,"#b32"), info];
+    });
+    const steps = samples.map((rgb,i) => ({name:i ? "说明" : "设置",pixels:{
+      rgb:Buffer.from(rgb).toString("base64"),width:20,height:20,viewWidth:180,viewHeight:160,
+      game:{route:[],index:0,width:180,height:160}
+    }}));
+    await page.evaluate(require("../src/manual-actions").installManualActions);
+    const events=[];
+    const play = steps => replay(page,{steps,frames:[]},new AbortController().signal,e=>events.push(e),
+      {active:new Set(),paths:new Set(),lastGET:0,quietMs:0,hasTouch:true},"",
+      {pixelTimeout:15,pixelSimilarity:96});
+    await play(steps).catch(async error => {
+      assert.fail(error.message + " · " + JSON.stringify(events) + " · " + JSON.stringify(await page.evaluate(()=>window.inputs)));
+    });
+    assert.deepEqual(await page.evaluate(()=>window.inputs),["ScrollForMask","gear","info"]);
+    assert.ok(events.some(e=>e.message.includes("touchend(") && e.message.includes("重新匹配本步")));
+    await page.evaluate(()=>{window.resetGear();window.persistent=true;});
+    await assert.rejects(play([steps[0]]),/重试后仍被拦截/);
+    assert.deepEqual(await page.evaluate(()=>window.inputs),["ScrollForMask","ScrollForMask"]);
+    assert.ok(await page.evaluate(()=>cc.Node.prototype.dispatchEvent===window.originalDispatch));
+  } finally { await browser.close(); }
+});
+
 test("无绑定 Cocos 触摸节点在子 frame 移位后以真实触屏操作重放", async () => {
   const {installManualActions} = require("../src/manual-actions");
   const {replay} = require("../src/manual");
   const browser = await chromium.launch();
   try {
-    const page = await browser.newPage({hasTouch:true,viewport:{width:640,height:480}});
+    const options = {hasTouch:true,viewport:{width:640,height:480}};
+    const page = await browser.newPage(options);
     const steps=[];
     await page.exposeBinding("__gtReport",(_,s)=>{ steps.push(s); });
-    async function scene(left) {
+    async function scene(page,left,separator,useUI=false) {
       await page.setContent('<iframe name="game" style="position:absolute;left:72px;top:31px;width:320px;height:220px"></iframe>');
       const frame=page.frame({name:"game"});
       await frame.setContent('<style>*{margin:0}</style><canvas width="300" height="200"></canvas>');
-      await frame.evaluate(left=>{
+      await frame.evaluate(({left,separator,useUI})=>{
         const canvas=document.querySelector("canvas");
         class Node {
-          dispatchEvent(event) { if (event.type==="touchend" && event.trusted) window.taps++; }
+          dispatchEvent(event) { if (event.type==="touch"+separator+"end" && event.trusted) window.taps++; }
         }
-        const target=Object.assign(new Node(),{name:"奖励",activeInHierarchy:true,
+        const target=Object.assign(new Node(),{name:"btn_comm",activeInHierarchy:true,
           getBoundingBoxToWorld:()=>({x:left,y:80,width:40,height:40})});
         const root={children:[target]};
         target.parent=root;
+        const plate=Object.assign(new Node(),{name:"SpinPlate",parent:root,activeInHierarchy:true,
+          getBoundingBoxToWorld:()=>({x:left,y:75,width:90,height:65})});
+        root.children.push(plate);
         window.cc={Node,game:{canvas},director:{getScene:()=>root},v2:(x,y)=>({x,y}),
           view:{getScaleX:()=>1,getScaleY:()=>1,getViewportRect:()=>({x:0,y:0,width:300,height:200})}};
+        if (useUI) {
+          delete target.getBoundingBoxToWorld;
+          target.getComponent = type => type === "cc.UITransform" ? {
+            contentSize:{width:20,height:20},anchorPoint:{x:0.25,y:0.75},
+            convertToWorldSpaceAR:p=>({x:p.x+5+left/2,y:p.y+15+40,z:2})
+          } : null;
+          cc.Vec3 = class { constructor(x=0,y=0,z=0) { Object.assign(this,{x,y,z}); } };
+          cc.director.root = {batcher2D:{getFirstRenderCamera:()=>({
+            worldToScreen:(out,p)=>Object.assign(out,{x:p.x*2,y:p.y*2})
+          })}};
+        }
         window.taps=0;
-        canvas.addEventListener("touchend",e=>{
+        for (const phase of ["start","end"]) canvas.addEventListener("touch"+phase,e=>{
           const t=e.changedTouches[0], r=canvas.getBoundingClientRect();
-          if (t.clientX-r.x>=left && t.clientX-r.x<=left+40 && Math.abs(t.clientY-r.y-100)<20)
-            target.dispatchEvent({type:"touchend",trusted:e.isTrusted});
+          if (t.clientX-r.x>=left && t.clientX-r.x<=left+40 && Math.abs(t.clientY-r.y-100)<20) {
+            target.dispatchEvent({type:"touch"+separator+phase,trusted:e.isTrusted});
+            if (useUI && phase==="start") target.dispatchEvent({type:"mouse-down"});
+            if (useUI && phase==="end") plate.dispatchEvent({type:"mouse-up"});
+          }
         });
-      },left);
+      },{left,separator,useUI});
       await frame.evaluate(installManualActions);
       return frame;
     }
-    let frame=await scene(44);
-    await frame.locator("canvas").tap({position:{x:55,y:96}});
-    await page.waitForTimeout(250);
-    assert.equal(steps.length,1);
-    assert.equal(steps[0].kind,"CocosTouch");
-    frame=await scene(201);
-    await replay(page,{steps:[{...steps[0],route:[{name:"game"}]}],frames:[]},new AbortController().signal,
+    for (const [separator,useUI] of [["",false],["-",false],["-",true]]) {
+      steps.length=0;
+      const frame=await scene(page,44,separator,useUI);
+      await frame.locator("canvas").tap({position:{x:55,y:96}});
+      await page.waitForTimeout(250);
+      assert.equal(steps.length,1);
+      assert.equal(steps[0].kind,"CocosTouch");
+      assert.deepEqual(steps[0].path,["btn_comm"]);
+      assert.ok(Math.abs(steps[0].x-11/40)<0.001 && Math.abs(steps[0].y-16/40)<0.001);
+    }
+    const replayPage=await browser.newPage(options);
+    const frame=await scene(replayPage,201,"-",true);
+    // Model a locator timeout after the game has already handled the gesture.
+    const locator = frame.locator.bind(frame);
+    frame.locator = selector => {
+      const canvases = locator(selector);
+      const nth = canvases.nth.bind(canvases);
+      canvases.nth = index => {
+        const canvas = nth(index);
+        const tap = canvas.tap.bind(canvas);
+        canvas.tap = async options => {
+          await tap(options);
+          throw Object.assign(Error("post-input timeout"),{name:"TimeoutError"});
+        };
+        return canvas;
+      };
+      return canvases;
+    };
+    await replay(replayPage,{steps:[{...steps[0],route:[{name:"game"}]}],frames:[]},new AbortController().signal,
       ()=>{}, {active:new Set(),paths:new Set(),lastGET:0,quietMs:0,hasTouch:true},"");
     assert.equal(await frame.evaluate(()=>window.taps),1);
   } finally { await browser.close(); }
