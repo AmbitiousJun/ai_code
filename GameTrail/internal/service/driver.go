@@ -22,12 +22,131 @@ type driverError struct{ code, message string }
 func (e *driverError) Error() string { return e.message }
 
 type driver struct {
-	processID int
-	mu        sync.Mutex
-	in        io.WriteCloser
-	pending   map[string]chan M
-	next      int
-	ctx       context.Context
+	processID      int
+	mu             sync.Mutex
+	in             io.WriteCloser
+	pending        map[string]chan M
+	next           int
+	ctx            context.Context
+	cancel         context.CancelFunc
+	writes         chan M
+	previews       chan M
+	stopOnce       sync.Once
+	writeErr       error
+	kill           func()
+	terminalResult bool
+}
+
+func newDriver(in io.WriteCloser, kill func()) *driver {
+	ctx, cancel := context.WithCancel(context.Background())
+	d := &driver{in: in, pending: map[string]chan M{}, ctx: ctx, cancel: cancel, writes: make(chan M, 4096), previews: make(chan M, 1), kill: kill}
+	go d.writeLoop()
+	return d
+}
+
+func (d *driver) shutdown(err error) {
+	d.stopOnce.Do(func() {
+		d.mu.Lock()
+		d.writeErr = err
+		d.mu.Unlock()
+		d.cancel()
+		// Closing a pipe also interrupts a writer currently blocked in Encode.
+		_ = d.in.Close()
+		if err != nil && d.kill != nil {
+			go d.kill()
+		}
+	})
+}
+
+func (d *driver) transportError() error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.writeErr != nil {
+		return d.writeErr
+	}
+	return errors.New("浏览器驱动已结束")
+}
+
+func (d *driver) writeLoop() {
+	encoder := json.NewEncoder(d.in)
+	burst := 0
+	for {
+		var v M
+		preview := false
+		// Keep replies moving, but permit a frame request after a bounded burst.
+		if burst >= 32 {
+			select {
+			case v = <-d.previews:
+				burst = 0
+				preview = true
+			default:
+			}
+		}
+		if v == nil {
+			select {
+			case <-d.ctx.Done():
+				return
+			case v = <-d.writes:
+			default:
+				select {
+				case <-d.ctx.Done():
+					return
+				case v = <-d.writes:
+				case v = <-d.previews:
+					burst = 0
+					preview = true
+				}
+			}
+		}
+		burst++
+		if preview && d.hasTerminalResult() {
+			continue
+		}
+		if err := encoder.Encode(v); err != nil {
+			if preview && d.hasTerminalResult() {
+				continue
+			}
+			d.shutdown(fmt.Errorf("浏览器驱动写入失败: %w", err))
+			return
+		}
+	}
+}
+
+func (d *driver) hasTerminalResult() bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.terminalResult
+}
+
+func terminateDriver(cmd *exec.Cmd) {
+	if cmd.Process == nil {
+		return
+	}
+	if runtime.GOOS == "windows" {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		killer := exec.CommandContext(ctx, "taskkill", "/PID", fmt.Sprint(cmd.Process.Pid), "/T", "/F")
+		hideCommandWindow(killer)
+		if killer.Run() == nil {
+			return
+		}
+	}
+	_ = cmd.Process.Kill()
+}
+
+func (d *driver) requestPreview() {
+	if d.hasTerminalResult() {
+		return
+	}
+	select {
+	case <-d.ctx.Done():
+		return
+	default:
+	}
+	select {
+	case d.previews <- M{"type": "command", "method": "preview", "args": M{"interval": 1000}}:
+	default: // One pending request is enough; polling never waits for pipe I/O.
+	}
 }
 
 func decodeBytes(v any) []byte {
@@ -48,9 +167,21 @@ func decodeBytes(v any) []byte {
 	return nil
 }
 func (d *driver) send(v M) error {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	return json.NewEncoder(d.in).Encode(v)
+	select {
+	case <-d.ctx.Done():
+		return d.transportError()
+	default:
+	}
+	select {
+	case d.writes <- v:
+		return nil
+	case <-d.ctx.Done():
+		return d.transportError()
+	default:
+		err := errors.New("浏览器驱动发送队列已满")
+		d.shutdown(err)
+		return err
+	}
 }
 func (d *driver) command(ctx context.Context, method string, args M) (any, error) {
 	if method != "replay" && method != "explore-reset" {
@@ -63,22 +194,34 @@ func (d *driver) command(ctx context.Context, method string, args M) (any, error
 	id := fmt.Sprint(d.next)
 	ch := make(chan M, 1)
 	d.pending[id] = ch
-	e := json.NewEncoder(d.in).Encode(M{"type": "command", "id": id, "method": method, "args": args})
 	d.mu.Unlock()
+	defer func() { d.mu.Lock(); delete(d.pending, id); d.mu.Unlock() }()
+	if e := ctx.Err(); e != nil {
+		return nil, e
+	}
+	e := d.send(M{"type": "command", "id": id, "method": method, "args": args})
 	if e != nil {
 		return nil, e
 	}
-	defer func() { d.mu.Lock(); delete(d.pending, id); d.mu.Unlock() }()
-	select {
-	case v := <-ch:
+	response := func(v M) (any, error) {
 		if str(v["error"]) != "" {
 			return nil, errors.New(str(v["error"]))
 		}
 		return v["result"], nil
+	}
+	select {
+	case v := <-ch:
+		return response(v)
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	case <-d.ctx.Done():
-		return nil, errors.New("录制已结束")
+		// A close acknowledgement can arrive immediately before the final result.
+		select {
+		case v := <-ch:
+			return response(v)
+		default:
+		}
+		return nil, d.transportError()
 	}
 }
 func (s *Service) cacheRPC(method string, args []any, transferDir string) (any, error) {
@@ -168,31 +311,23 @@ func (s *Service) executeDriver(ctx context.Context, run int, start M, onEvent f
 	if e != nil {
 		return nil, nil, e
 	}
-	dctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	d := &driver{in: in, pending: map[string]chan M{}, ctx: dctx}
+	var terminateOnce sync.Once
+	terminate := func() { terminateOnce.Do(func() { terminateDriver(cmd) }) }
+	d := newDriver(in, terminate)
+	defer d.shutdown(nil)
 	processDone := make(chan struct{})
 	defer close(processDone)
 	cmd.Cancel = func() error {
-		_ = d.send(M{"type": "command", "method": "cancel"})
 		go func() {
 			select {
 			case <-processDone:
 				return
 			case <-time.After(3 * time.Second):
 			}
-			if cmd.Process == nil {
-				return
-			}
-			if runtime.GOOS == "windows" {
-				killer := exec.Command("taskkill", "/PID", fmt.Sprint(cmd.Process.Pid), "/T", "/F")
-				hideCommandWindow(killer)
-				if killer.Run() == nil {
-					return
-				}
-			}
-			_ = cmd.Process.Kill()
+			d.shutdown(nil)
+			terminate()
 		}()
+		_ = d.send(M{"type": "command", "method": "cancel"})
 		return nil
 	}
 	if e = cmd.Start(); e != nil {
@@ -204,7 +339,7 @@ func (s *Service) executeDriver(ctx context.Context, run int, start M, onEvent f
 	s.mu.Unlock()
 	defer func() { s.mu.Lock(); delete(s.drivers, run); delete(s.frames, run); s.mu.Unlock(); in.Close() }()
 	if e = d.send(start); e != nil {
-		cmd.Process.Kill()
+		terminate()
 		cmd.Wait()
 		return nil, nil, e
 	}
@@ -239,7 +374,10 @@ func (s *Service) executeDriver(ctx context.Context, run int, start M, onEvent f
 			ch := d.pending[str(v["id"])]
 			d.mu.Unlock()
 			if ch != nil {
-				ch <- v
+				select {
+				case ch <- v:
+				default:
+				}
 			}
 		case "rpc":
 			var value any
@@ -253,7 +391,9 @@ func (s *Service) executeDriver(ctx context.Context, run int, start M, onEvent f
 			if rpcErr != nil {
 				reply["error"] = rpcErr.Error()
 			}
-			d.send(reply)
+			if e = d.send(reply); e != nil {
+				failure = e
+			}
 		case "checkpoint":
 			if e = onCheckpoint(int(num(v["nextPath"]))); e != nil {
 				failure = e
@@ -263,6 +403,10 @@ func (s *Service) executeDriver(ctx context.Context, run int, start M, onEvent f
 			library = arr(v["library"])
 			if v["error"] != nil {
 				failure = &driverError{code: str(v["code"]), message: str(v["error"])}
+			} else if result != nil {
+				d.mu.Lock()
+				d.terminalResult = true
+				d.mu.Unlock()
 			}
 		}
 		if failure != nil {
@@ -273,11 +417,20 @@ func (s *Service) executeDriver(ctx context.Context, run int, start M, onEvent f
 		failure = e
 	}
 	if failure != nil {
-		cmd.Process.Kill()
+		terminate()
 	}
 	wait := cmd.Wait()
-	if failure == nil {
-		failure = wait
+	if ctx.Err() != nil {
+		return result, library, ctx.Err()
+	}
+	// The driver's normal result is sent only after browser cleanup completes.
+	// A final optional preview can encounter a closed stdin before stdout EOF.
+	if failure == nil && result == nil {
+		if d.ctx.Err() != nil {
+			failure = d.transportError()
+		} else {
+			failure = wait
+		}
 	}
 	if failure == nil && result == nil {
 		failure = errors.New("浏览器驱动未返回结果")
