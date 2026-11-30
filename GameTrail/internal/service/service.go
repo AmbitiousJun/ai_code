@@ -473,7 +473,7 @@ func (s *Service) route(w http.ResponseWriter, r *http.Request, d M) (any, error
 		driver := s.drivers[run]
 		s.mu.Unlock()
 		if matches && driver != nil {
-			driver.send(M{"type": "command", "method": "preview", "args": M{"interval": 1000}})
+			driver.requestPreview()
 		}
 		if !matches || frame == nil {
 			w.WriteHeader(204)

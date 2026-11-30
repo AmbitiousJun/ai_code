@@ -34,7 +34,9 @@ func (s *Service) executeManualReplay(ctx context.Context, run int, start M, pat
 		sessionStart["session"] = true
 		sessionStart["library"] = []any{}
 		stepDone := make(chan error, 1)
+		started := false
 		ready := func(d *driver) {
+			started = true
 			go func() {
 				var stepErr error
 				if len(paths) > 0 {
@@ -65,7 +67,21 @@ func (s *Service) executeManualReplay(ctx context.Context, run int, start M, pat
 			}
 			continue
 		}
-		stepErr := <-stepDone
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if !started {
+			return nil, errors.New("浏览器驱动未就绪便结束了回放")
+		}
+		var stepErr error
+		select {
+		case stepErr = <-stepDone:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if stepErr != nil && ctx.Err() == nil {
 			emit(M{"kind": "warning", "message": fmt.Sprintf("批量重放路径 %d 失败 · %s", i+1, stepErr.Error())})
 		}
