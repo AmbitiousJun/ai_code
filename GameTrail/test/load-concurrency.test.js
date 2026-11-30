@@ -1,6 +1,6 @@
+const {spawnHost, hostReady, stopHost} = require("./service-host");
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { spawn } = require("node:child_process");
 const { once } = require("node:events");
 const fs = require("node:fs");
 const http = require("node:http");
@@ -17,18 +17,15 @@ test("关闭探索时，工作台按默认和自定义并发数加载资源并�
   t.after(() => site.close());
 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gt-load-"));
-  const child = spawn(process.execPath, [require.resolve("../src/server")], {
+  const child = spawnHost({
     env: { ...process.env, GAMETRAIL_DATA: dir, GAMETRAIL_NO_OPEN: "1", PORT: "0" },
     stdio: ["ignore", "pipe", "inherit"],
   });
   t.after(async () => {
-    const closed = once(child, "exit");
-    child.kill();
-    await closed;
+    await stopHost(child);
     fs.rmSync(dir, { recursive: true, force: true });
   });
-  const [line] = await once(child.stdout, "data");
-  const base = String(line).match(/http:\/\/127\.0\.0\.1:\d+/)[0];
+  const base = await hostReady(child);
   const browser = await chromium.launch();
   t.after(() => browser.close());
   const page = await browser.newPage();
@@ -74,5 +71,20 @@ test("关闭探索时，工作台按默认和自定义并发数加载资源并�
     assert.ok((await link.getAttribute("href")).startsWith("http://127.0.0.1:"));
     page.off("response", sample);
     assert.equal(Math.max(...observed), expected);
+  }
+});
+
+test("探索深度为零时按钮与源码模式仍正常加载入口", {timeout:60000}, async t => {
+  const site=http.createServer((req,res)=>{res.setHeader("Content-Type","text/html");res.end("<body>zero depth</body>")});
+  site.listen(0,"127.0.0.1");await once(site,"listening");t.after(()=>site.close());
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),"gt-zero-depth-"));
+  const child=spawnHost({env:{...process.env,GAMETRAIL_DATA:dir,GAMETRAIL_NO_OPEN:"1",PORT:"0"},stdio:["ignore","pipe","inherit"]});
+  t.after(async()=>{await stopHost(child);fs.rmSync(dir,{recursive:true,force:true})});
+  const base=await hostReady(child);
+  for(const exploreMode of ["buttons","source"]) {
+    const start=await fetch(base+"/api/start",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({template:`http://127.0.0.1:${site.address().port}/{gameId}`,variables:{gameId:["zero"]},selected:["win"],explore:true,exploreMode,actions:0,quietSeconds:0.1,waitSeconds:5})});
+    assert.equal(start.status,200);const deadline=Date.now()+20000;let job;
+    while(Date.now()<deadline){job=(await(await fetch(base+"/api/state")).json()).job;if(job.status!=="running")break;await new Promise(resolve=>setTimeout(resolve,100));}
+    assert.equal(job.status,"complete",JSON.stringify(job));assert.equal(job.runs.length,1);assert.equal(job.runs[0].phase,"加载资源");assert.equal(job.runs[0].status,"完成");
   }
 });

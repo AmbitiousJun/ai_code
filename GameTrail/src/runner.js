@@ -4,7 +4,7 @@ if (process.platform === "win32") process.env.PLAYWRIGHT_CHROMIUM_USE_HEADLESS_N
 const pw = require("playwright"),
   fs = require("node:fs"),
   path = require("node:path");
-const { explore, sleep, loadEntry } = require("./explore");
+const { sleep, loadEntry } = require("./explore");
 const staticType = new Set(["script", "stylesheet", "image", "font", "media"]);
 const assetExtension = /\.(?:js|mjs|css|json|wasm|bin|atlas|plist|zip|png|jpe?g|webp|avif|gif|svg|ktx2?|pvr|mp3|ogg|wav|m4a|mp4|webm|woff2?|ttf|otf)$/i;
 const reusable = (req) =>
@@ -189,7 +189,7 @@ async function runAttempt(row, cfg, cache, signal, emit, library, shot, onPrevie
         const req = route.request();
         if (req.method() === "GET" && reusable(req)) {
           const url = req.url(), headers = await req.allHeaders();
-          const cached = !cache.bypassReason(url, headers, engine) && cache.get(cache.key(url));
+          const cached = !(await cache.bypassReason(url, headers, engine)) && await cache.get(await cache.key(url));
           if (cached) {
             hits.add(req);
             await route.fulfill(cached);
@@ -256,17 +256,17 @@ async function runAttempt(row, cfg, cache, signal, emit, library, shot, onPrevie
       track(
         (async () => {
           const requestHeaders = await req.allHeaders();
-          const bypass = cache.bypassReason(url, requestHeaders, engine);
+          const bypass = await cache.bypassReason(url, requestHeaders, engine);
           if (bypass) return decision("跳过缓存 · " + bypass);
           const headers = await r.allHeaders();
-          const key = cache.key(url);
-          const ttl = cache.policy(headers, url);
+          const key = await cache.key(url);
+          const ttl = await cache.policy(headers, url);
           if (!ttl) {
-            const reason = cache.responseRestricted(headers)
+            const reason = await cache.responseRestricted(headers)
               ? "响应限制缓存" : "缺少有效期或已过期";
             return decision("跳过缓存 · " + reason);
           }
-          const limit = cache.cap;
+          const limit = cache.limit ? await cache.limit() : cache.cap;
           let size = Number(headers["content-length"]);
           if (!Number.isFinite(size)) {
             if (await r.finished()) return decision("跳过缓存 · 下载未完成");
@@ -275,7 +275,7 @@ async function runAttempt(row, cfg, cache, signal, emit, library, shot, onPrevie
           if (size > limit) return decision("跳过缓存 · 超出大小限制");
           const body = await r.body();
           if (!body.length || body.length > limit) return decision("跳过缓存 · 正文为空或超出大小限制");
-          decision(cache.put(key, headers, body, ttl) ? "已写入本地缓存" : "未写入 · 已有条目或容量已调整");
+          decision(await cache.put(key, headers, body, ttl) ? "已写入本地缓存" : "未写入 · 已有条目或容量已调整");
         })().catch(() => decision("未写入 · 读取响应正文或缓存操作失败")),
       );
     });
@@ -306,7 +306,7 @@ async function runAttempt(row, cfg, cache, signal, emit, library, shot, onPrevie
     let clicks = 0;
     try {
       if (manual) await manual.interact(page, observed, signal);
-      else if (cfg.explore) clicks = await explore(page, ctx, cfg, signal, emit, library, observed, row.phase);
+
     } finally {
       // A step timeout can precede the watchdog. Verify renderer liveness before committing it.
       if (!signal.aborted) await Promise.all(ctx.pages().flatMap(p =>

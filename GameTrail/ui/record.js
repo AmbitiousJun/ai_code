@@ -148,7 +148,7 @@ for (const [button,action] of [[finish,"finish"],[discard,"discard"]]) {
     if (busy || ended) return;
     busy = true;
     finish.disabled = discard.disabled = true;
-    try { await post("/api/manual",{token,action}); ended = true; window.close(); }
+    try { await post("/api/manual",{token,action}); ended = true; await window.gameTrailDesktopReady; if(window.GameTrailDesktop) await window.GameTrailDesktop.close(); else window.close(); }
     catch (err) { busy = false; statusText.textContent = err.message; }
   };
 }

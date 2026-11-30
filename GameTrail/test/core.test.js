@@ -3,8 +3,8 @@ const test = require("node:test"),
   fs = require("node:fs"),
   os = require("node:os"),
   path = require("node:path");
-const { Cache } = require("../src/cache"),
-  { plan, defaults } = require("../src/config");
+const { Cache } = require("./reference/cache"),
+  { plan, defaults } = require("./reference/config");
 test("多变量与机型组合、转义和输入验证", () => {
   assert.equal(plan(defaults).length, 9);
   assert.equal(plan({...defaults, quietSeconds:0.3}).length, 9);

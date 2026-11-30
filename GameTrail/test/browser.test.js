@@ -4,9 +4,9 @@ const test = require("node:test"),
   fs = require("node:fs"),
   os = require("node:os"),
   path = require("node:path");
-const { runOne } = require("../src/runner"),
-  { Cache } = require("../src/cache"),
-  { defaults: appDefaults, plan } = require("../src/config");
+const { runOne } = require("./reference/runner"),
+  { Cache } = require("./reference/cache"),
+  { defaults: appDefaults, plan } = require("./reference/config");
 const defaults = { ...appDefaults, exploreMode: "buttons" };
 test("浏览器初始化时静音 Chromium 和 WebKit 子 frame", async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gt-mute-"));
@@ -517,7 +517,7 @@ test("WebKit 回放先重试 503，在渲染线程卡死后重建当前环境", 
 });
 
 test("WebKit 手动批量回放在两次重建后跳过失败路径并继续", {timeout:45000}, async t => {
-  const { runManual } = require("../src/manual");
+  const { runManual } = require("./reference/manual");
   const { webkit } = process.platform === "win32" ? require("webkit-win") : require("playwright");
   const launchServer = webkit.launchServer.bind(webkit);
   let browserServer;

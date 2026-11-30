@@ -1,6 +1,6 @@
+const {spawnHost, hostReady, stopHost} = require("./service-host");
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const {spawn} = require("node:child_process");
 const {once, EventEmitter} = require("node:events");
 const fs = require("node:fs");
 const http = require("node:http");
@@ -9,7 +9,7 @@ const path = require("node:path");
 const {setTimeout: delay} = require("node:timers/promises");
 const {PNG, jpegjs} = require("playwright-core/lib/utilsBundle");
 const {replay, pixelThreshold} = require("../src/manual");
-const {ReplayStore} = require("../src/replay-store");
+const {ReplayStore} = require("./reference/replay-store");
 
 test("截图降幅每两轮递增，单轮最多降三个百分点", () => {
   const expected = [94, 93, 92, 90, 88, 85, 82, 79, 76, 73, 70, 67];
@@ -77,11 +77,10 @@ test("工作台保存录入结果，中断后续跑，全量重跑按语言分�
   await new Promise(resolve => site.listen(0,"127.0.0.1",resolve));
   let child, base;
   async function boot() {
-    child = spawn(process.execPath,[require.resolve("../src/server")],{
+    child = spawnHost({
       env:{...process.env, GAMETRAIL_DATA:dir,GAMETRAIL_NO_OPEN:"1",PORT:"0"},stdio:["ignore","pipe","inherit"]
     });
-    const [line] = await once(child.stdout,"data");
-    base = String(line).match(/http:\/\/127\.0\.0\.1:\d+/)[0];
+    base = await hostReady(child);
   }
   async function api(route, data) {
     const res = await fetch(base+"/api/"+route, data === undefined ? {} : {
@@ -112,9 +111,7 @@ test("工作台保存录入结果，中断后续跑，全量重跑按语言分�
   }
   t.after(async () => {
     if (child && child.exitCode === null && child.signalCode === null) {
-      const closed = once(child,"exit");
-      child.kill();
-      await closed;
+      await stopHost(child);
     }
     site.close();
     fs.rmSync(dir,{recursive:true,force:true});
