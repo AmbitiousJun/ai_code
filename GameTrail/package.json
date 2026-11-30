@@ -1,16 +1,17 @@
 {
   "name": "gametrail",
   "version": "0.6.17",
-  "main": "src/server.js",
   "directories": {
     "test": "test"
   },
   "scripts": {
     "test": "node --test test/*.test.js",
-    "start": "node src/server.js",
+    "start": "node scripts/host-go.cjs run -tags purego .",
     "browsers": "node scripts/install-browsers.js",
     "package:win": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package-win.ps1",
-    "package:mac": "bash scripts/package-mac.sh"
+    "package:mac": "bash scripts/package-mac.sh",
+    "start:service": "node scripts/host-go.cjs run -tags purego . --service",
+    "test:go": "node scripts/host-go.cjs test -tags purego ./..."
   },
   "keywords": [],
   "author": "",

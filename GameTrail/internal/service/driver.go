@@ -1,0 +1,295 @@
+package service
+
+import (
+	"bufio"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"time"
+)
+
+type driverError struct{ code, message string }
+
+func (e *driverError) Error() string { return e.message }
+
+type driver struct {
+	processID int
+	mu        sync.Mutex
+	in        io.WriteCloser
+	pending   map[string]chan M
+	next      int
+	ctx       context.Context
+}
+
+func decodeBytes(v any) []byte {
+	switch v := v.(type) {
+	case []byte:
+		return v
+	case string:
+		b, _ := base64.StdEncoding.DecodeString(v)
+		return b
+	case map[string]any:
+		a := arr(v["data"])
+		b := make([]byte, len(a))
+		for i, n := range a {
+			b[i] = byte(num(n))
+		}
+		return b
+	}
+	return nil
+}
+func (d *driver) send(v M) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return json.NewEncoder(d.in).Encode(v)
+}
+func (d *driver) command(ctx context.Context, method string, args M) (any, error) {
+	if method != "replay" && method != "explore-reset" {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+	}
+	d.mu.Lock()
+	d.next++
+	id := fmt.Sprint(d.next)
+	ch := make(chan M, 1)
+	d.pending[id] = ch
+	e := json.NewEncoder(d.in).Encode(M{"type": "command", "id": id, "method": method, "args": args})
+	d.mu.Unlock()
+	if e != nil {
+		return nil, e
+	}
+	defer func() { d.mu.Lock(); delete(d.pending, id); d.mu.Unlock() }()
+	select {
+	case v := <-ch:
+		if str(v["error"]) != "" {
+			return nil, errors.New(str(v["error"]))
+		}
+		return v["result"], nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-d.ctx.Done():
+		return nil, errors.New("录制已结束")
+	}
+}
+func (s *Service) cacheRPC(method string, args []any, transferDir string) (any, error) {
+	at := func(i int) any {
+		if i < len(args) {
+			return args[i]
+		}
+		return nil
+	}
+	method = strings.TrimPrefix(method, "cache.")
+	switch method {
+	case "key":
+		return cacheKey(str(at(0))), nil
+	case "get":
+		if transferDir != "" {
+			return s.cache.getFile(str(at(0)), transferDir)
+		}
+		return s.cache.get(str(at(0))), nil
+	case "put":
+		ttl := num(at(3))
+		if len(args) < 4 {
+			ttl = policy(obj(at(1)), "")
+		}
+		body := decodeBytes(at(2))
+		if file := str(obj(at(2))["file"]); file != "" {
+			relative, e := filepath.Rel(transferDir, file)
+			if e != nil || transferDir == "" || relative == ".." || strings.HasPrefix(relative, ".."+string(os.PathSeparator)) || filepath.IsAbs(relative) {
+				return nil, errors.New("缓存传输路径无效")
+			}
+			defer os.Remove(file)
+			body, e = os.ReadFile(file)
+			if e != nil {
+				return nil, e
+			}
+		}
+		return s.cache.put(str(at(0)), obj(at(1)), body, ttl)
+	case "stats":
+		return s.cache.stats(), nil
+	case "policy":
+		return policy(obj(at(0)), str(at(1))), nil
+	case "responseRestricted":
+		return restricted(obj(at(0))), nil
+	case "bypassReason":
+		s.cache.mu.Lock()
+		cap := s.cache.cap
+		s.cache.mu.Unlock()
+		h := obj(at(1))
+		if cap == 0 {
+			return "缓存容量为 0", nil
+		}
+		for k := range h {
+			if k == "authorization" || k == "range" || strings.HasPrefix(k, "if-") {
+				return "鉴权、范围或条件请求", nil
+			}
+		}
+		cc := strings.ToLower(str(h["cache-control"]))
+		if strings.Contains(cc, "no-store") || (at(2) != "webkit" && (strings.Contains(strings.ToLower(str(h["pragma"])), "no-cache") || strings.Contains(cc, "no-cache") || strings.Contains(cc, "max-age=0"))) {
+			return "请求要求回源", nil
+		}
+		if credentialRE.MatchString(str(at(0))) {
+			return "URL 含凭据参数", nil
+		}
+		return nil, nil
+	}
+	return nil, fmt.Errorf("未知 RPC %s", method)
+}
+func (s *Service) executeDriver(ctx context.Context, run int, start M, onEvent func(M), onCheckpoint func(int) error, onReady ...func(*driver)) (M, []any, error) {
+	transferDir, e := os.MkdirTemp(s.root, ".driver-")
+	if e != nil {
+		return nil, nil, e
+	}
+	defer os.RemoveAll(transferDir)
+	transferDir, e = filepath.Abs(transferDir)
+	if e != nil {
+		return nil, nil, e
+	}
+	start["transferDir"] = transferDir
+	cmd := exec.CommandContext(ctx, s.NodePath, s.DriverPath)
+	hideCommandWindow(cmd)
+	cmd.Stderr = os.Stderr
+	cmd.WaitDelay = 5 * time.Second
+	in, e := cmd.StdinPipe()
+	if e != nil {
+		return nil, nil, e
+	}
+	out, e := cmd.StdoutPipe()
+	if e != nil {
+		return nil, nil, e
+	}
+	dctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	d := &driver{in: in, pending: map[string]chan M{}, ctx: dctx}
+	processDone := make(chan struct{})
+	defer close(processDone)
+	cmd.Cancel = func() error {
+		_ = d.send(M{"type": "command", "method": "cancel"})
+		go func() {
+			select {
+			case <-processDone:
+				return
+			case <-time.After(3 * time.Second):
+			}
+			if cmd.Process == nil {
+				return
+			}
+			if runtime.GOOS == "windows" {
+				killer := exec.Command("taskkill", "/PID", fmt.Sprint(cmd.Process.Pid), "/T", "/F")
+				hideCommandWindow(killer)
+				if killer.Run() == nil {
+					return
+				}
+			}
+			_ = cmd.Process.Kill()
+		}()
+		return nil
+	}
+	if e = cmd.Start(); e != nil {
+		return nil, nil, e
+	}
+	d.processID = cmd.Process.Pid
+	s.mu.Lock()
+	s.drivers[run] = d
+	s.mu.Unlock()
+	defer func() { s.mu.Lock(); delete(s.drivers, run); delete(s.frames, run); s.mu.Unlock(); in.Close() }()
+	if e = d.send(start); e != nil {
+		cmd.Process.Kill()
+		cmd.Wait()
+		return nil, nil, e
+	}
+	var result M
+	var library []any
+	var failure error
+	scanner := bufio.NewScanner(out)
+	scanner.Buffer(make([]byte, 65536), 64*1024*1024)
+	for scanner.Scan() {
+		var v M
+		if e = json.Unmarshal(scanner.Bytes(), &v); e != nil {
+			failure = fmt.Errorf("driver protocol: %w", e)
+			break
+		}
+		switch v["type"] {
+		case "ready":
+			if len(onReady) > 0 && onReady[0] != nil {
+				onReady[0](d)
+			}
+		case "event":
+			onEvent(obj(v["event"]))
+		case "prompt":
+			s.mu.Lock()
+			s.job["manual"] = v["view"]
+			s.mu.Unlock()
+		case "preview":
+			s.mu.Lock()
+			s.frames[run] = M{"bytes": v["bytes"], "time": v["time"]}
+			s.mu.Unlock()
+		case "commandResult":
+			d.mu.Lock()
+			ch := d.pending[str(v["id"])]
+			d.mu.Unlock()
+			if ch != nil {
+				ch <- v
+			}
+		case "rpc":
+			var value any
+			var rpcErr error
+			if v["method"] == "checkpoint" {
+				rpcErr = onCheckpoint(int(num(atArg(v, 0))))
+			} else {
+				value, rpcErr = s.cacheRPC(str(v["method"]), arr(v["args"]), transferDir)
+			}
+			reply := M{"type": "rpcResult", "id": v["id"], "result": value}
+			if rpcErr != nil {
+				reply["error"] = rpcErr.Error()
+			}
+			d.send(reply)
+		case "checkpoint":
+			if e = onCheckpoint(int(num(v["nextPath"]))); e != nil {
+				failure = e
+			}
+		case "result":
+			result = obj(v["result"])
+			library = arr(v["library"])
+			if v["error"] != nil {
+				failure = &driverError{code: str(v["code"]), message: str(v["error"])}
+			}
+		}
+		if failure != nil {
+			break
+		}
+	}
+	if e = scanner.Err(); e != nil && failure == nil {
+		failure = e
+	}
+	if failure != nil {
+		cmd.Process.Kill()
+	}
+	wait := cmd.Wait()
+	if failure == nil {
+		failure = wait
+	}
+	if failure == nil && result == nil {
+		failure = errors.New("浏览器驱动未返回结果")
+	}
+	return result, library, failure
+}
+func atArg(v M, i int) any {
+	a := arr(v["args"])
+	if i < len(a) {
+		return a[i]
+	}
+	return nil
+}
+
+var _ = time.Second

@@ -2,9 +2,9 @@
 
 ## 使用
 
-Windows x64 便携版为 dist/GameTrail-0.6.17.exe（0.6.17）。双击后启动器将内嵌的 Node、工作台与浏览器解压到本次启动专用的临时目录，正常退出时清理。设置、缓存、报告和已保存的重放任务继续使用原数据目录。发行时只需复制这个 EXE。
+Windows x64 便携版为 dist/GameTrail-0.6.17.exe（0.6.17）。双击后进入 Wails v3.1.0 原生桌面窗口；Go 主程序将内嵌的 Playwright 专用 Node 驱动与浏览器解压到本次启动专用的临时目录，正常退出时清理。设置、缓存、报告和已保存的重放任务继续使用原数据目录。发行时只需复制这个 EXE。
 
-macOS arm64 发行包名为 dist/GameTrail-0.6.9-macOS-arm64.zip。解压并双击 GameTrail.app，程序会在默认浏览器打开本地工作台。发行包自带 Node、Chromium、WebKit 和 Apple Vision 文字识别组件。右上角“退出程序”关闭服务；运行中先点“停止”。关闭工作台标签页后，可再次打开应用。
+现有 dist/GameTrail-0.6.9-macOS-arm64.zip 是历史 Node/Swift 浏览器工作台包。新版 macOS 构建脚本生成 Wails 桌面 App；本机仅验证了 macOS arm64/amd64 可交叉编译，尚未在 macOS 实机打包验收。历史包解压并双击 GameTrail.app 后，在默认浏览器打开工作台。发行包自带 Node、Chromium、WebKit 和 Apple Vision 文字识别组件。右上角“退出程序”关闭服务；运行中先点“停止”。关闭工作台标签页后，可再次打开应用。
 
 1. 默认入口为虚构模板 `https://game.example.invalid/play/{gameId}?lang={lang}`，启动前请换成实际入口。变量按行填写，例如 `gameId=demo-a,demo-b,demo-c` 和 `lang=en-US,fr-FR`。组合按配置框的行顺序由外到内展开，每行按填写顺序取值，替换 URL 时编码。多变量回放中，第一行当前值的所有环境结束后才开始下一个值，同一值内可并发。只有一个模板变量时，各值的环境仍可并发。单任务的模板组合数和运行数均无固定上限。选择两个设备、按 gameId 隔离并开启探索时，共执行 3 次发现和 12 次回放。
 2. 勾选设备。内置 Windows Chrome、macOS Safari、iPhone 和 Android 的横竖屏预设。Safari 和 iPhone 预设在两种主机上均使用 WebKit。Android 竖屏与 iPhone 竖屏共用 390×664 CSS 像素视口、390×844 屏幕和 3 倍像素比。自定义配置在“自定义机型与探索参数”里填写，离开输入框后即可勾选。例如：
@@ -36,7 +36,7 @@ macOS arm64 发行包名为 dist/GameTrail-0.6.9-macOS-arm64.zip。解压并双�
 
 ## 架构和运行边界
 
-本机网页工作台通过 HTTP JSON 调用 Node 服务。服务只绑定 127.0.0.1，默认选用空闲端口。UI 每 600 毫秒按事件序号增量读取最近的请求；完整事件逐行写入任务目录。预览展开且工作台可见时，前端独立请求 /api/preview，按任务和运行序号获取当前环境最新打开页面的 JPEG 截图。列表按运行序号分别展示各实例的浏览器截图，不会发起第二次游戏导航。每个实例在内存中保留最近一帧和采集时间。预览请求立即返回已有 JPEG，首帧未就绪时返回 204。可见工作台的轮询按需触发后台采集，每个实例最多每秒启动一次，录制窗口使用 100 毫秒间隔；同一实例同时只采集一张预览图，正在获取匹配或冻结 JPEG 时跳过预览采集。工作台显示画面距今秒数。手动框选的 JPEG 截图解码、20×20 和 32×32 样本的匹配在复用的 Node 工作线程中执行。线程数为可用逻辑核数减一，限制在 1–4；扫描按提交顺序排队，每个回放环境一次只提交一张图。步骤超时或停止任务会移除排队的扫描，正在计算的线程会终止并释放名额。失败诊断图复用对应原始 JPEG。服务一次执行一个任务，SQLite 写锁使同一数据目录只有一个服务实例。
+Wails v3.1.0 桌面窗口保留原 HTML/CSS/JavaScript 工作台，通过 HTTP JSON 调用 Go 服务。Go 负责设置、任务调度、报告、SQLite 缓存和重放持久化；纯 Go SQLite 驱动为 modernc.org/sqlite。Playwright 两套锁定版本以私有 Node 驱动运行，通过持久 NDJSON 进程通道接收浏览器操作；Node 不再托管 HTTP 服务或 SQLite。服务只绑定 127.0.0.1，默认选用空闲端口。UI 每 600 毫秒按事件序号增量读取最近的请求；完整事件逐行写入任务目录。预览展开且工作台可见时，前端独立请求 /api/preview，按任务和运行序号获取当前环境最新打开页面的 JPEG 截图。列表按运行序号分别展示各实例的浏览器截图，不会发起第二次游戏导航。每个实例在内存中保留最近一帧和采集时间。预览请求立即返回已有 JPEG，首帧未就绪时返回 204。可见工作台的轮询按需触发后台采集，每个实例最多每秒启动一次，录制窗口使用 100 毫秒间隔；同一实例同时只采集一张预览图，正在获取匹配或冻结 JPEG 时跳过预览采集。工作台显示画面距今秒数。手动框选的 JPEG 截图解码、20×20 和 32×32 样本匹配由 Go 原生 CPU 执行，保留原 RGB 与亮度/颜色/特征点评分、扫描网格和多倍率去重规则。所有环境共享 1–4 个并发计算名额（逻辑核数减一），等待和计算均可取消，每个回放环境一次提交一张图。失败诊断图复用对应原始 JPEG。服务一次执行一个任务，SQLite 写锁使同一数据目录只有一个服务实例。
 
 任务调度器将模板组合与设备预设展开为运行列表。每个实例通过仅绑定回环地址的 Playwright BrowserServer 持有独立浏览器进程。每 3 秒探测各页面和子 frame 的脚本响应，持续 30 秒无响应、主页面崩溃或浏览器断开时销毁并重建当前实例。批量回放从受影响的路径入口重试。手动录入回到入口并保留已验证路径，自动发现重新探索当前组。每个运行启动静音的无头浏览器（Chromium 显式使用 --mute-audio 启动，Windows 上使用新版无头模式，由浏览器为 WebGL 选择可用的图形后端，WebKit 在每个 frame 初始化时静音 Web Audio 输出，并在媒体加载、播放和音量变化时保持静音；Windows 版另在导航前启动音频助手，每 100 毫秒检查输出设备，将当前服务所属 WebKit 进程新建的 Windows 音频会话设为静音，随浏览器退出），在导航前注册上下文级请求/响应、失败和子 frame 导航监听。页面正常发出的 POST 会保留原方法。浏览器实际访问的第三方资源同样记入报告。游戏自己的动态 JS、嵌套 frame 和接口由浏览器执行。Service Worker 默认禁用以保证请求可观察，因此依赖其离线逻辑的站点可能表现不同。
 
@@ -68,41 +68,29 @@ source=network 表示浏览器观察到网络响应，cache 表示本机命中�
 
 | 位置 | 职责 |
 | --- | --- |
-| native/windows-webkit/ | Windows WebKit 的音频会话静音助手 audio-mute.cpp 和 x64 可执行文件（编译命令见源文件首行），以及 LibreSSL 客户端 SNI 补丁、匹配的 x64 DLL 和许可证。scripts/install-browsers.js 核对原 DLL 哈希后安装补丁，打包时再次核对。 |
-| native/launcher-windows.cs、native/GameTrail.ico、scripts/package-win.ps1 | Windows x64 便携启动器及构建脚本，将 Node、浏览器和服务打入单个 EXE。 |
-| native/launcher.swift、native/GameTrail.icns | macOS 后台应用入口和 Finder 图标。启动器运行 AppKit 事件循环，管理本地服务，重复打开应用可回到工作台。 |
-| src/server.js | 本机 HTTP 服务、资源加载与路径重放的并发调度、多实例预览、单实例锁、任务生命周期、增量事件、报告读取和批量删除、缓存控制接口 |
-| src/config.js | 默认样例、设备和自定义配置、模板展开、主变量分组与发现/重放排序、参数范围及输入校验 |
-| src/runner.js | Windows Chromium 新版无头启动、浏览器上下文、点击监听识别、GET 观测、缓存拦截、网络和 frame 事件、截图和清理 |
-| src/replay-store.js | 已保存的手动重放任务、SQLite 路径进度、重命名和批量删除 |
-| src/manual.js | 手动录入操作状态、从入口试播验证、分组路径管理、独立会话批量回放 |
-| ui/record.html、ui/record.js | 同一游戏页面的实时录制窗口，显示当前画面并传入点击或轻触 |
-| src/pixel-pool.js、src/pixel-worker.js | 截图匹配线程池、排队与取消、JPEG 解码及新旧样本匹配 |
-| src/preview.js | 按实例按需刷新 JPEG 快照，优先为匹配和冻结画面获取高质量 JPEG |
-| test/replay-isolation.test.js | 并发回放时的截图超时、资源请求、预览响应与失败诊断验证 |
-| src/scan-tiles.js | 新旧像素匹配共用的扫描分块，按与录入位置的距离排序 |
-| src/visual-match.js | 新版无损选区的亮度与颜色匹配、游戏画面缩放倍率细搜及失败候选定位 |
-| src/pixel-button.js | 对手动框选的按钮像素样本在当前视口内进行多尺度匹配，排除低特征和多处近似匹配 |
-| src/manual-actions.js | 浏览器内的真实操作捕获、DOM 控件和 Cocos 按钮绑定的语义定位及调用、Cocos 触摸目标节点与当前画布位置换算、Android 框选回放的触摸接收节点观测 |
-| test/load-concurrency.test.js | 从工作台关闭探索后，验证默认及自定义并发数、多实例预览和各环境完成状态 |
-| test/replays.test.js | 截图降阈值与歧义、重放任务管理、停止并重启服务后的续跑和全量重跑 |
-| test/manual.test.js | 手动多路径、无法录入的动作、独立入口验证、跳过分组和跨尺寸批量重放回归 |
-| src/frame-functions.js | 各 frame 的运行时函数源码扫描、候选直接调用、子页面导航验证和跨环境函数重放 |
-| src/explore.js | 跨 frame 候选扫描、Canvas 自然动画采样与点击反馈比对、分支深度遍历、入口复位、完整 DFS 路径记录和 GET 空闲回放 |
-| src/icons.js | 从 Canvas 截图提取无文字图标候选与轮廓特征 |
-| src/ocr.js 和 native/vision.swift | Canvas 截图文字识别；Mac 使用 Vision，其他系统可调用 Tesseract |
-| src/cache.js | SQLite 元数据、正文文件、命中计数、有效期、容量与 LFU 淘汰 |
-| ui/theme.js | 工作台与录制窗口共用的主题选择和系统配色监听 |
-| ui/index.html、ui/app.js、ui/style.css | 中文配置界面、实时请求表、任务历史、报告查看和缓存操作 |
-| test/core.test.js | 模板组合、缓存持久化、容量及隐私条件测试 |
-| test/browser.test.js | 受控站点的 Chromium/WebKit 真实点击、双层 iframe、静态引用不补抓、fetch 游戏资源重载的回源次数与缓存命中、带 Cookie 批量资源的跨查询参数与会话复用、分组 DFS 和跨语言分支重放 |
-| scripts/install-browsers.js、scripts/package-mac.sh | 跨平台安装浏览器、生成本机可运行的 macOS 应用包 |
-| package.json、package-lock.json、.gitignore | 启动和构建命令、依赖锁定、生成文件排除 |
-| dist/ | 本机发行包，默认不纳入 Git |
+| main.go、desktop.go、activation.go | Wails v3.1.0 桌面、回环 HTTP、便携资源解压、录制/报表子窗口、下载、同数据目录激活和退出清理 |
+| internal/service/config.go、presets.json | 默认配置、设备、输入校验、变量展开、分组与环境排序 |
+| internal/service/scheduler.go、exploration.go | Go 任务调度、按钮 DFS、源码候选顺序、路径记录、探索重放、GET 稳定策略及报告 |
+| internal/service/manual_record.go、manual_replay.go | Go 手动录入、验证、重录与逐路径回放状态机 |
+| internal/service/cache.go、replay.go、driver.go、service.go | modernc SQLite 缓存/断点、API、NDJSON 浏览器 IPC、文件传输与服务生命周期 |
+| internal/pixels/ | 有界并发、可取消的 20/32 像素匹配、PNG 图标轮廓、画布采样、Vision/Tesseract 调用及 TSV 解析 |
+| src/browser-driver.js、browser-session.js、browser-config.js | 私有 Playwright 驱动、持久浏览器会话与页面操作所需缺省参数 |
+| src/runner.js、preview.js | 浏览器启动、网络/frame 观测、缓存 RPC、预览截图和浏览器资源清理 |
+| src/exploration-operations.js、explore.js、frame-functions.js | DOM/Cocos/OCR 候选页面操作、点击/导航观察、frame 内源码扫描与函数调用；调度决策由 Go 执行 |
+| src/manual.js、manual-actions.js | 录制输入与 DOM/Cocos 绑定、frame 定位、语义/像素点击等页面原语 |
+| src/pixel-button.js、pixel-pool.js、icons.js、ocr.js | 截图、画布定位和 Go 图像/OCR 服务 RPC 桥接 |
+| ui/ | 原有工作台和录制 HTML/CSS/JavaScript；desktop.js 显式连接桌面窗口/外链/下载桥接 |
+| native/GameTrail.ico、GameTrail.icns、winres.json、vision.swift | 两平台图标、Windows PE 图标/版本/高 DPI 资源模板与 Apple Vision OCR |
+| native/windows-webkit/ | WebKit 音频助手、LibreSSL SNI 补丁和许可证；安装及打包核对原 DLL 哈希 |
+| scripts/host-go.cjs、package-win.ps1、package-mac.sh、install-browsers.js | 本机平台 Go 启动/测试、单 EXE/App 打包和锁定浏览器安装 |
+| test/reference/ | 旧 SQLite/配置、DFS/源码/录入/图像算法及启动器快照，仅作回归参照，不进入发行包；旧 Node HTTP 服务已删除 |
+| test/、internal/*/*_test.go | Go API/状态机/真实浏览器、旧格式 SQLite、原算法对照、UI 并发、取消及性能验证 |
+| package.json、package-lock.json、go.mod、go.sum | 启动/构建命令及 Node/Go 依赖锁定 |
+| dist/、.runtime/staging/ | 已验收的本机包与待验收候选包，均不纳入 Git |
 
 ## 从源码运行
 
-安装 Node.js 24（含 node:sqlite），在项目根目录执行下列命令。macOS 和 Windows 使用相同的启动入口。
+安装 Go 1.27.4 和 Node.js 24（用于 Playwright 驱动），在项目根目录执行下列命令。macOS 和 Windows 使用相同的启动入口。
 
 ```sh
 npm ci
@@ -110,16 +98,16 @@ npm run browsers
 npm start
 ```
 
-macOS 源码运行时可用 `swiftc -O native/vision.swift -o native/vision` 启用系统 OCR。Windows 在没有 Tesseract 时仍可运行 DOM 和 Cocos 识别。macOS 13 的浏览器和 Windows Chromium 固定使用 Playwright 1.48.2。Windows WebKit 由独立锁定的 webkit-win（playwright-core 1.65.0）启动，内嵌 WebKit 27.2（revision 2388）。升级时同步更新 lockfile，复核 TLS 补丁与浏览器 ABI，并运行两种引擎的回归测试。Windows x64 在安装项目依赖、执行 npm run browsers 后用 npm run package:win 打包。构建需要 Windows .NET Framework 4.x 的 x64 C# 编译器和 Node 24+ x64，可通过 GAMETRAIL_NODE 指定内嵌 Node。
+macOS 源码运行时可用 `swiftc -O native/vision.swift -o native/vision` 启用系统 OCR。Windows 在没有 Tesseract 时仍可运行 DOM 和 Cocos 识别。macOS 13 的浏览器和 Windows Chromium 固定使用 Playwright 1.48.2。Windows WebKit 由独立锁定的 webkit-win（playwright-core 1.65.0）启动，内嵌 WebKit 27.2（revision 2388）。升级时同步更新 lockfile，复核 TLS 补丁与浏览器 ABI，并运行两种引擎的回归测试。Windows x64 在安装项目依赖、执行 npm run browsers 后用 npm run package:win 打包。构建需要 Go 1.27.4 和 Node 24+ x64；默认生成 .runtime/staging 中的候选包，验证后执行 powershell -File scripts/package-win.ps1 -Promote 覆盖 dist 包。可以用 go run -tags purego . --service 启动仅 HTTP 的测试服务。构建使用 purego，不需要 C/C++ 编译器，可通过 GAMETRAIL_NODE 指定内嵌 Node。
 
 ```sh
 npm test
 npm run package:mac
 ```
 
-macOS 打包需要 Swift 编译工具和 Node 24。可用 GAMETRAIL_NODE 指定打包时内嵌的 Node 路径。发行包在本机生成。打包脚本在资源及 Info.plist 就位后为完整 App 执行 ad hoc 签名，通过 codesign --verify --deep --strict 校验后再生成 ZIP。此版本未使用 Developer ID 签名或 Apple 公证。
+macOS 打包需要 Go、Swift 编译工具（Vision OCR）和 Node 24。可用 GAMETRAIL_NODE 指定打包时内嵌的 Node 路径。发行包在本机生成。打包脚本在资源及 Info.plist 就位后为完整 App 执行 ad hoc 签名，通过 codesign --verify --deep --strict 校验后再生成 ZIP。此版本未使用 Developer ID 签名或 Apple 公证。
 
-macOS 默认数据目录为 ~/Library/Application Support/GameTrail，Windows 为用户目录的 .gametrail 子目录。GAMETRAIL_DATA 可覆盖路径；PORT 可固定端口；GAMETRAIL_NO_OPEN=1 关闭自动打开浏览器。cache/ 保存正文及索引，settings.json 保存最近的任务配置，reports/ 按任务保存报告、结束截图和原始事件。手动清缓存仅清理 cache/ 中的资源条目。
+macOS 默认数据目录为 ~/Library/Application Support/GameTrail，Windows 为用户目录的 .gametrail 子目录。GAMETRAIL_DATA 可覆盖路径；PORT 可固定端口；GAMETRAIL_RESOURCE_DIR 可指定开发资源目录，--service 以无桌面窗口模式启动供自动化测试。cache/ 保存正文及索引，settings.json 保存最近的任务配置，reports/ 按任务保存报告、结束截图和原始事件。手动清缓存仅清理 cache/ 中的资源条目。
 
 ## 历史版本本机验收（2026-11-07）
 
@@ -208,3 +196,11 @@ Windows x64 发行包验收使用单文件 EXE、独立数据目录、5 秒 GET 
 ## Windows 0.6.15 Chromium 显卡渲染验收
 
 同一份内嵌 Chromium 在本机 Radeon RX550/550 上以旧无头模式启动时，WebGL 报告 SwiftShader，新无头模式报告 Radeon D3D11。用 0.6.14 和 0.6.15 便携 EXE 分别启动独立数据目录，以 Windows Chrome、Android 和 iPhone 并发重放同一游戏的已录路径。两个版本均在三个环境成功重放。两路 Chromium 图形进程合计使用的 CPU 核数，采样中位数从 14.56 降至 0.39。显卡和驱动会影响浏览器实际选用的后端。
+
+## Go 桌面迁移验证
+
+`go test ./internal/pixels -bench .` 使用 scripts/pixel-reference.cjs 的原算法结果对照目标数量、位置、倍率和评分，并检查取消。Windows 构建显式指定 GOOS=windows、GOARCH=amd64；macOS 脚本在 macOS 上生成原生 App 并签名，交叉编译仅证明可构建，不代表 macOS GUI 已运行验证。旧 SQLite/配置、DFS/重放/截图算法快照位于 test/reference，仅用于回归对照且不进入发行资源；旧 Node HTTP 服务已删除。旧 C#/Swift 启动器已退出生产构建，桌面发行入口为 main.go。
+
+Windows 构建使用固定版本 go-winres 生成 RT_GROUP_ICON/RT_ICON、版本信息及高 DPI manifest，并提取成品资源逐个核对 16/32/64/128/256 像素图像哈希。Wails 窗口使用同一 ICO 的 256 像素 PNG。npm 的 Go 启动和测试入口会显式选用本机 GOOS/GOARCH，覆盖机器上遗留的交叉编译配置。
+
+迁移兼容性验收使用旧 SQLite 格式保存的 20×20 与 32×32 图案，在图案移位后由真实 Chromium 和 WebKit 分别命中两次，共完成 4 次实际点击与 2 个环境断点。Go API 调度另覆盖 A→B/A→C 两条 DFS 分支和源码创建子 iframe 的发现/回放。

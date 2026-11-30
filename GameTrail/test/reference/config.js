@@ -1,3 +1,4 @@
+// Test-only snapshot of the previous Node implementation; excluded from distribution.
 process.env.PLAYWRIGHT_BROWSERS_PATH ||= "0";
 const { devices } = require("playwright");
 const presets = [

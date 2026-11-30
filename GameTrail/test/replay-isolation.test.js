@@ -1,3 +1,4 @@
+const {spawnHost, hostReady, stopHost} = require("./service-host");
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const http = require("node:http");
@@ -7,8 +8,8 @@ const path = require("node:path");
 const {spawn} = require("node:child_process");
 const {once} = require("node:events");
 const {setTimeout:delay} = require("node:timers/promises");
-const {defaults} = require("../src/config");
-const {ReplayStore} = require("../src/replay-store");
+const {defaults} = require("./reference/config");
+const {ReplayStore} = require("./reference/replay-store");
 const {cachedPreview} = require("../src/preview");
 
 test("慢预览只保留一次在途采集，立即返回旧帧", async () => {
@@ -54,26 +55,14 @@ test("Android 竖屏匹配超时时，并发实例持续回源，两个窗口仍
   const store = new ReplayStore(path.join(dir,"replays.sqlite"));
   const id = store.create(cfg,groups,2,cfg.template);
   store.db.close();
-  const exe = process.env.GAMETRAIL_TEST_EXE;
-  const child = spawn(exe || process.execPath,exe ? [] : [require.resolve("../src/server")],{
+  const child = spawnHost({
     env:{...process.env,GAMETRAIL_DATA:dir,GAMETRAIL_NO_OPEN:"1",PORT:"0"},
     stdio:"ignore",windowsHide:true,
   });
-  const closed = once(child,"exit");
-  let base;
+  t.after(async () => { await stopHost(child); fs.rmSync(dir,{recursive:true,force:true}); });
+  const base = await hostReady(child);
   const post = (route,data) => fetch(base+route,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(data)});
-  t.after(async () => {
-    if (base && child.exitCode === null) {
-      await post("/api/stop",{}).catch(()=>{});
-      await post("/api/quit",{}).catch(()=>{});
-    }
-    if (!exe && child.exitCode === null) child.kill();
-    await closed;
-    fs.rmSync(dir,{recursive:true,force:true});
-  });
-  const address = path.join(dir,"address");
-  for (let i=0; i<250 && !fs.existsSync(address); i++) await delay(100);
-  base = fs.readFileSync(address,"utf8").trim();
+  assert.equal(fs.readFileSync(path.join(dir,"address"),"utf8").trim(),base);
   const {version, presets} = await (await fetch(base+"/api/config")).json();
   assert.equal(version,require("../package.json").version);
   const android = presets.find(device => device.id === "android");

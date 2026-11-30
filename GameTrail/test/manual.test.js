@@ -4,13 +4,13 @@ const http = require("node:http");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { runManual, ManualPrompt } = require("../src/manual");
-const { plan, defaults } = require("../src/config");
-const { Cache } = require("../src/cache");
+const { runManual, ManualPrompt } = require("./reference/manual");
+const { plan, defaults } = require("./reference/config");
+const { Cache } = require("./reference/cache");
 const { chromium } = require("playwright");
 
 test("手动回放立即检查下一回调，未就绪时重试并只成功调用一次", async () => {
-  const { replay } = require("../src/manual");
+  const { replay } = require("./reference/manual");
   const calls = [];
   let attempts = 0;
   const frame = {evaluate: async (_, step) => {
@@ -128,7 +128,7 @@ test("手动任务先录完两组，多路径从独立入口试播，无标识�
 });
 
 test("移动和缩放后唯一匹配按钮图样，重复图样拒绝点击", () => {
-  const {match} = require("../src/pixel-button");
+  const {match} = require("./reference/pixel-button");
   const rgb = Buffer.alloc(20*20*3);
   for (let y=0;y<20;y++) for (let x=0;x<20;x++) {
     const p=3*(y*20+x);
@@ -153,7 +153,7 @@ test("移动和缩放后唯一匹配按钮图样，重复图样拒绝点击", ()
 });
 
 test("框选动作等待唯一图案，超时跳过，出现后点击当前位置", async () => {
-  const {replay} = require("../src/manual");
+  const {replay} = require("./reference/manual");
   const {installManualActions} = require("../src/manual-actions");
   const browser = await chromium.launch();
   try {
@@ -176,7 +176,7 @@ test("框选动作等待唯一图案，超时跳过，出现后点击当前位�
   } finally {await browser.close();}
 });
 test("Android 截图回放识别遮罩拦截，重新定位齿轮且仅重试一次", async () => {
-  const { replay } = require("../src/manual");
+  const { replay } = require("./reference/manual");
   const browser = await chromium.launch();
   try {
     const page = await browser.newPage({hasTouch:true, isMobile:true, viewport:{width:180,height:160}});
@@ -240,7 +240,7 @@ test("Android 截图回放识别遮罩拦截，重新定位齿轮且仅重试一
 
 test("无绑定 Cocos 触摸节点在子 frame 移位后以真实触屏操作重放", async () => {
   const {installManualActions} = require("../src/manual-actions");
-  const {replay} = require("../src/manual");
+  const {replay} = require("./reference/manual");
   const browser = await chromium.launch();
   try {
     const options = {hasTouch:true,viewport:{width:640,height:480}};
@@ -324,7 +324,7 @@ test("无绑定 Cocos 触摸节点在子 frame 移位后以真实触屏操作重
 });
 
 test("无损选区匹配同一视口中移动、非预设缩放和亮度变化的按钮，标记重复目标", async () => {
-  const {scan} = require("../src/visual-match");
+  const {scan} = require("./reference/visual-match");
   const size=32, rgb=Buffer.alloc(size*size*3);
   for (let y=0;y<size;y++) for (let x=0;x<size;x++) {
     const i=3*(size*y+x);

@@ -1,3 +1,4 @@
+// Test-only snapshot of the previous Node implementation; excluded from distribution.
 const { DatabaseSync } = require("node:sqlite");
 const { randomUUID } = require("node:crypto");
 

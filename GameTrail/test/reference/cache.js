@@ -1,3 +1,4 @@
+// Test-only snapshot of the previous Node implementation; excluded from distribution.
 const fs = require("node:fs"),
   path = require("node:path"),
   crypto = require("node:crypto");

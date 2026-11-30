@@ -343,9 +343,15 @@ function renderManual(job) {
     const b = create("button", label);
     b.onclick = async () => {
       if (action === "record" || action === "reopen") {
-        const windowRef = window.open("/record.html#" + (m.session || m.token), "GameTrailRecorder", "popup,width=1060,height=760");
-        if (!windowRef) { show(Error("请允许本站打开录制窗口")); return; }
-        windowRef.focus();
+        await window.gameTrailDesktopReady;
+        if (window.GameTrailDesktop) {
+          try { await window.GameTrailDesktop.open("/record.html#" + (m.session || m.token)); }
+          catch (error) { show(error); return; }
+        } else {
+          const windowRef = window.open("/record.html#" + (m.session || m.token), "GameTrailRecorder", "popup,width=1060,height=760");
+          if (!windowRef) { show(Error("请允许本站打开录制窗口")); return; }
+          windowRef.focus();
+        }
         if (action === "reopen") return;
       }
       for (const el of controls.children) el.disabled = true;

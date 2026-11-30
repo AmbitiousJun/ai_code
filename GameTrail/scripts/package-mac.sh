@@ -15,7 +15,7 @@ cp "$node_bin" "$resources/node"
 version=$("$node_bin" -p 'require("./package.json").version')
 cp -R src ui package.json node_modules "$resources/"
 swiftc -module-cache-path "$build_dir/swift-cache" -O native/vision.swift -o "$resources/native/vision"
-swiftc -module-cache-path "$build_dir/swift-cache" -O native/launcher.swift -o "$app/Contents/MacOS/GameTrail"
+CGO_ENABLED=0 GOOS=darwin GOARCH="$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')" go build -trimpath -tags purego -ldflags "-s -w -X main.version=$version" -o "$app/Contents/MacOS/GameTrail" .
 cp native/GameTrail.icns "$resources/"
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -23,7 +23,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <key>CFBundleIdentifier</key><string>local.gametrail.workbench</string>
 <key>CFBundleName</key><string>GameTrail</string>
 <key>CFBundleExecutable</key><string>GameTrail</string>
-<key>LSUIElement</key><true/>
+<key>NSHighResolutionCapable</key><true/>
 <key>CFBundleIconFile</key><string>GameTrail.icns</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>$version</string>
