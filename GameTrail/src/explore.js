@@ -200,6 +200,7 @@ async function loadOnce(page, observed, seconds, signal) {
   const deadline = start + budget;
   observed.paths.clear();
   observed.active.clear();
+  observed.entryStartedAt = start;
   const response = await page.goto(observed.entry, {waitUntil:"commit", timeout:Math.min(45000, budget)});
   if (!response || !response.ok())
     throw Error("入口 HTTP " + (response?.status() || "无响应"));

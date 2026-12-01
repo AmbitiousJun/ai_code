@@ -95,8 +95,13 @@ func (r *replayMachine) settle(ctx context.Context, index int) error {
 }
 
 func (r *replayMachine) run(ctx context.Context, path M) error {
-	if _, err := r.call(ctx, "replay-begin", nil); err != nil {
+	begin, err := r.call(ctx, "replay-begin", nil)
+	if err != nil {
 		return err
+	}
+	entryDeadline := r.now()
+	if remaining := num(begin["entryRemainingMs"]); remaining > 0 {
+		entryDeadline = entryDeadline.Add(time.Duration(remaining * float64(time.Millisecond)))
 	}
 	defer r.call(ctx, "replay-end", nil)
 	steps := arr(path["steps"])
@@ -113,13 +118,16 @@ func (r *replayMachine) run(ctx context.Context, path M) error {
 			seconds = num(r.cfg["pixelTimeout"])
 		}
 		until := started.Add(time.Duration(seconds * float64(time.Second)))
+		if i == 0 && !pixel && entryDeadline.After(until) {
+			until = entryDeadline
+		}
 		initial := num(r.cfg["pixelSimilarity"])
 		if r.cfg["pixelSimilarity"] == nil {
 			initial = 94
 		}
 		threshold, previousCount, maxCount := initial, -1, 0
 		var lastScan M
-		ok, retriedMask := false, false
+		ok, retriedMask, reportedMoved := false, false, false
 		for !ok && r.now().Before(until) {
 			if err := ctx.Err(); err != nil {
 				return err
@@ -154,7 +162,7 @@ func (r *replayMachine) run(ctx context.Context, path M) error {
 				}
 				if len(hits) == 1 {
 					point := obj(hits[0])
-					receipt, err := r.call(ctx, "replay-click", M{"template": template, "point": point})
+					receipt, err := r.call(ctx, "replay-click", M{"step": M{"kind": step["kind"], "path": step["path"], "route": step["route"], "pixels": true}, "template": template, "point": point, "remaining": math.Max(1, float64(until.Sub(r.now())/time.Millisecond))})
 					if err != nil {
 						return err
 					}
@@ -166,7 +174,12 @@ func (r *replayMachine) run(ctx context.Context, path M) error {
 					if str(receipt["summary"]) != "" {
 						detail += " · " + str(receipt["summary"])
 					}
-					if receipt["maskOnly"] == true {
+					if receipt["targetMoved"] == true {
+						if !reportedMoved {
+							r.event("目标节点已移动 · 重新匹配本步")
+							reportedMoved = true
+						}
+					} else if receipt["maskOnly"] == true {
 						reason := fmt.Sprintf("第 %d 步触摸被 ScrollForMask 遮罩接收%s", i+1, detail)
 						if retriedMask {
 							return r.diagnostic(ctx, reason+" · 重试后仍被拦截，跳过路径", template, lastScan)

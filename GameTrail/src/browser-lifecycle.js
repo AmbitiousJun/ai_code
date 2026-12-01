@@ -61,4 +61,13 @@ async function closeBrowser(server, browser, context, stop, aborted, budget = 50
   if (alive(child)) throw Object.assign(Error('无法在时限内终止浏览器进程'), {code:'ENGINE_CLEANUP_FAILED'});
 }
 
-module.exports = {abortable, closeBrowser};
+// A connected client owns contexts and its transport, never the host process.
+async function closeBorrowedBrowser(browser,context,budget=3000) {
+  await settlesWithin(async()=>{
+    await context?.close().catch(()=>{});
+    await browser?.close().catch(()=>{});
+  },budget);
+  // Disconnect even when a stalled context did not close within the budget.
+  await settlesWithin(()=>browser?.close().catch(()=>{}),500);
+}
+module.exports = {abortable, closeBrowser, closeBorrowedBrowser};

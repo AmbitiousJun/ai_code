@@ -5,6 +5,49 @@ const {installManualActions} = require('./manual-actions');
 const {locatePixels,scanPixels,gameArea} = require('./pixel-button');
 const {captureMatchFrame} = require('./preview');
 const {abortable} = require('./browser-lifecycle');
+async function pixelTargetBounds(page, step, lang) {
+  if (step?.kind !== 'CocosTouch' || !step.pixels) return;
+  try {
+    const frame = resolveFrame(page,step.route || [],lang);
+    if (!frame) return;
+    const target = await frame.evaluate(step=>window.__gtManual?.pixelTarget(step),step);
+    if (!target) return;
+    const canvas = frame.locator('canvas').nth(target.index);
+    const box = await canvas.boundingBox({timeout:500});
+    const area = await gameArea(canvas);
+    if (!box || !area) return;
+    const x = Math.max(area.x,box.x+target.x*box.width);
+    const y = Math.max(area.y,box.y+target.y*box.height);
+    const width = Math.min(area.x+area.width,box.x+(target.x+target.width)*box.width)-x;
+    const height = Math.min(area.y+area.height,box.y+(target.y+target.height)*box.height)-y;
+    if (![x,y,width,height].every(Number.isFinite) || !(width>0 && height>0) ||
+        width*height >= .8*area.width*area.height) return;
+    return {x,y,width,height};
+  } catch { return; }
+}
+function insideBounds(point, bounds) {
+  return !bounds || Number.isFinite(point?.x) && Number.isFinite(point?.y) &&
+    point.x>=bounds.x && point.x<=bounds.x+bounds.width && point.y>=bounds.y && point.y<=bounds.y+bounds.height;
+}
+async function pixelTargetMoved(page,step,point,device,signal,remaining,lang,platform=process.platform) {
+  if (platform!=='win32' || device?.engine!=='webkit' || step?.kind!=='CocosTouch' || !step.pixels) return false;
+  const deadline=Date.now()+Math.max(0,Number(remaining ?? 3000)||0);
+  const budget=AbortSignal.any([signal,AbortSignal.timeout(Math.max(1,Math.ceil(deadline-Date.now())))]);
+  try {
+    const first=await abortable(()=>pixelTargetBounds(page,step,lang),budget);
+    budget.throwIfAborted();
+    if (!first) return false;
+    if (!insideBounds(point,first) || deadline-Date.now()<=50) return true;
+    await require('node:timers/promises').setTimeout(50,undefined,{signal:budget});
+    const second=await abortable(()=>pixelTargetBounds(page,step,lang),budget);
+    budget.throwIfAborted();
+    return !second || !insideBounds(point,second) || ['x','y','width','height'].some(key=>Math.abs(first[key]-second[key])>1);
+  } catch(error) {
+    signal.throwIfAborted();
+    if (budget.aborted) return true;
+    throw error;
+  }
+}
 class BrowserSession {
   constructor(row, cfg, cache, emit, shot, preview, control) {
     Object.assign(this,{row,cfg,cache,emit,shot,preview,control});
@@ -170,7 +213,8 @@ class BrowserSession {
       s.replay?.stop();
       const replay=s.replay={seen:new Set()};
       replay.stop=watchFrames(page,this.row.vars.lang,url=>replay.seen.add(url));
-      return {};
+      return Number.isFinite(observed.entryStartedAt) && Number.isFinite(this.cfg.waitSeconds*1000) ?
+        {entryRemainingMs:Math.max(0,this.cfg.waitSeconds*1000-(Date.now()-observed.entryStartedAt))} : {};
     }
     const replay=s.replay;
     if (method === 'replay-end') {replay?.stop();delete s.replay;return {};}
@@ -192,10 +236,13 @@ class BrowserSession {
       return scan?{hits:scan.hits,best:scan.best,interrupted:scan.interrupted}:{};
     }
     if (method === 'replay-click') {
+      const deadline=Date.now()+Math.max(0,Number(args.remaining ?? 3000)||0);
+      if (await pixelTargetMoved(page,args.step,args.point,this.row.device,signal,args.remaining,this.row.vars.lang)) return {targetMoved:true};
+      signal.throwIfAborted();
       const game=args.template.game,frame=game&&resolveFrame(page,game.route,this.row.vars.lang);
       const watch=observed.hasTouch&&frame&&await frame.evaluate(index=>window.__gtManual?.watchPixelTouch(index),game.index).catch(()=>false);
       let receipt;
-      try {await clickPoint(page,args.point,observed.hasTouch);}
+      try {signal.throwIfAborted();if (args.remaining != null && Date.now()>=deadline) return {targetMoved:true};await clickPoint(page,args.point,observed.hasTouch);}
       finally {if(watch)receipt=await frame.evaluate(()=>window.__gtManual?.finishPixelTouch()).catch(()=>null);}
       return {maskOnly:!!receipt?.maskOnly,summary:receipt?.summary,hasTouch:observed.hasTouch};
     }
@@ -218,4 +265,4 @@ class BrowserSession {
     this.rejectWaiters(this.controller.signal.reason);
   }
 }
-module.exports = {BrowserSession};
+module.exports = {BrowserSession,pixelTargetBounds,insideBounds,pixelTargetMoved};

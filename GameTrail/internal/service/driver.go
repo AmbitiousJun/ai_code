@@ -311,6 +311,10 @@ func (s *Service) executeDriver(ctx context.Context, run int, start M, onEvent f
 	}
 	start["transferDir"] = transferDir
 	start["control"] = M{"probeMs": 3000, "stallMs": 30000}
+	sharedWebKit := runtime.GOOS == "windows" && str(obj(obj(start["row"])["device"])["engine"]) == "webkit"
+	if sharedWebKit {
+		obj(start["control"])["sharedWebKit"] = true
+	}
 	cmd := exec.CommandContext(ctx, s.NodePath, s.DriverPath)
 	hideCommandWindow(cmd)
 	cmd.Stderr = os.Stderr
@@ -369,6 +373,7 @@ func (s *Service) executeDriver(ctx context.Context, run int, start M, onEvent f
 	cacheQueue := make(chan rpcJob, 256)
 	checkpointQueue := make(chan rpcJob, 32)
 	recoveryQueue := make(chan rpcJob, 1)
+	hostQueue := make(chan rpcJob, 4)
 	recoveryGate := make(chan struct{}, 1)
 	var workers sync.WaitGroup
 	var rpcFailureMu sync.Mutex
@@ -410,6 +415,12 @@ func (s *Service) executeDriver(ctx context.Context, run int, start M, onEvent f
 			var value any
 			var err error
 			switch kind {
+			case "host":
+				if sharedWebKit {
+					value, err = s.browserEndpoint(controlCtx)
+				} else {
+					err = errors.New("当前环境未启用共享 WebKit")
+				}
 			case "checkpoint":
 				next := v["nextPath"]
 				if job.checkpoint {
@@ -434,9 +445,10 @@ func (s *Service) executeDriver(ctx context.Context, run int, start M, onEvent f
 		workers.Add(1)
 		go worker(cacheQueue, "cache")
 	}
-	workers.Add(2)
+	workers.Add(3)
 	go worker(checkpointQueue, "checkpoint")
 	go worker(recoveryQueue, "recovery")
+	go worker(hostQueue, "host")
 	enqueue := func(queue chan rpcJob, job rpcJob) {
 		select {
 		case queue <- job:
@@ -482,6 +494,8 @@ func (s *Service) executeDriver(ctx context.Context, run int, start M, onEvent f
 			}
 		case "rpc":
 			switch v["method"] {
+			case "browserEndpoint":
+				enqueue(hostQueue, rpcJob{value: v})
 			case "checkpoint":
 				enqueue(checkpointQueue, rpcJob{value: v, checkpoint: true})
 			case "recovery":
@@ -526,6 +540,7 @@ func (s *Service) executeDriver(ctx context.Context, run int, start M, onEvent f
 	close(cacheQueue)
 	close(checkpointQueue)
 	close(recoveryQueue)
+	close(hostQueue)
 	workers.Wait()
 	rpcFailureMu.Lock()
 	if failure == nil {

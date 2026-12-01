@@ -139,6 +139,7 @@ func (s *Service) runJob(ctx context.Context, cancel context.CancelFunc, job, cf
 	defer cancel()
 	f, e := os.Create(filepath.Join(dir, "events.ndjson"))
 	if e != nil {
+		_ = s.closeWebKitHost(false)
 		s.mu.Lock()
 		job["status"] = "partial"
 		job["error"] = e.Error()
@@ -396,6 +397,9 @@ func (s *Service) runJob(ctx context.Context, cancel context.CancelFunc, job, cf
 		concurrency = len(devices)
 	}
 	var failure error
+	// Warm WebKit before Chromium or environment drivers start. Cancellation is
+	// reflected by the loop guard and normal finalization, without launching rows.
+	_ = s.preflightWebKit(ctx, rows, record)
 	for i := 0; i < len(rows) && ctx.Err() == nil; {
 		if len(recordings) > 0 && i == len(recordings) {
 			if e = s.restart(saved.ID, cfg, totalReplay, groups); e != nil {
@@ -449,6 +453,9 @@ func (s *Service) runJob(ctx context.Context, cancel context.CancelFunc, job, cf
 			break
 		}
 		i = end
+	}
+	if hostErr := s.closeWebKitHost(false); hostErr != nil && failure == nil {
+		failure = hostErr
 	}
 	if failure != nil {
 		record(M{"kind": "warning", "message": failure.Error()})
