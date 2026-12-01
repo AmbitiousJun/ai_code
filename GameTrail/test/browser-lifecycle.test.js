@@ -63,7 +63,7 @@ test('a cleanup failure remains a failure when cancellation is already in progre
   const file=require.resolve('../src/runner');delete require.cache[file];
   t.after(()=>{delete require.cache[file];});
   const {runOne}=require(file),controller=new AbortController();
-  const running=runOne({device:{engine:'chromium'},phase:'load'},{},null,controller.signal,()=>{},[]);
+  const running=runOne({device:{engine:'chromium'},phase:'load'},{},null,controller.signal,()=>{},[],undefined,undefined,undefined,{probeMs:3000,stallMs:30000});
   await connecting;controller.abort(Error('close requested'));
   await assert.rejects(running,error=>error===failure);
 });

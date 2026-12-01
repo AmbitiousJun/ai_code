@@ -17,6 +17,7 @@ type manualRecord struct {
 	library                                              []any
 	draft                                                M
 	view                                                 M
+	cfg                                                  M
 	decisions                                            chan M
 	allowed                                              map[string]bool
 	recording, paused, inputBusy, restart, engineRestart bool
@@ -236,7 +237,7 @@ func (m *manualRecord) interact(ctx context.Context, d *driver, action string, p
 	prefix := M(nil)
 	testing := action == "verify" || action == "trial"
 	if testing {
-		_, err := d.command(ctx, "replay", M{"path": path})
+		err := d.replayPath(ctx, path, m.cfg, m.emit)
 		if ctx.Err() != nil {
 			return "", note, ctx.Err()
 		}
@@ -330,7 +331,7 @@ func (m *manualRecord) interact(ctx context.Context, d *driver, action string, p
 	return "open", note, nil
 }
 func (s *Service) executeManualRecord(ctx context.Context, run int, start M, library []any, emit func(M)) (M, []any, error) {
-	m := &manualRecord{service: s, library: append([]any{}, library...), emit: emit, urls: map[string]bool{}, selectedPath: -1}
+	m := &manualRecord{service: s, cfg: obj(start["cfg"]), library: append([]any{}, library...), emit: emit, urls: map[string]bool{}, selectedPath: -1}
 	s.mu.Lock()
 	s.manual = m
 	s.mu.Unlock()

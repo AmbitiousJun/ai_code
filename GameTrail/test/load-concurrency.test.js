@@ -11,10 +11,26 @@ process.env.PLAYWRIGHT_BROWSERS_PATH ||= "0";
 const { chromium } = require("playwright");
 
 test("关闭探索时，工作台按默认和自定义并发数加载资源并显示各实例画面", { timeout: 90000 }, async t => {
-  const site = http.createServer((req, res) => res.end("<body style='background:teal'>GameTrail</body>"));
+  let released = true;
+  const held = new Set();
+  const release = () => {
+    released = true;
+    for (const response of held) if (!response.writableEnded) response.end("ready");
+    held.clear();
+  };
+  const site = http.createServer((req, res) => {
+    if (req.url === "/hold") {
+      if (released) return res.end("ready");
+      held.add(res);
+      res.once("close", () => held.delete(res));
+      return;
+    }
+    res.setHeader("Content-Type", "text/html");
+    res.end("<body style='background:teal'>GameTrail<script>fetch('/hold')</script></body>");
+  });
   site.listen(0, "127.0.0.1");
   await once(site, "listening");
-  t.after(() => site.close());
+  t.after(() => { release(); site.close(); });
 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gt-load-"));
   const child = spawnHost({
@@ -45,6 +61,8 @@ test("关闭探索时，工作台按默认和自定义并发数加载资源并�
   await page.locator("summary").filter({hasText:"自定义机型与探索参数"}).click();
   await page.locator("#quietSeconds").fill("3");
   for (const [limit, twoDevices, expected] of [["", true, 2], ["2", false, 2], ["1", false, 1]]) {
+    release();
+    released = false;
     await page.locator("#devices input[value=ios]").setChecked(twoDevices);
     await page.locator("#replayConcurrency").fill(limit);
     const observed = [];
@@ -60,7 +78,9 @@ test("关闭探索时，工作台按默认和自定义并发数加载资源并�
       await page.waitForFunction(n => document.querySelectorAll("#screens img").length === n, expected);
     } catch (err) {
       const {job} = await (await fetch(base + "/api/state")).json();
-      throw Error(JSON.stringify({limit, status:job?.status, runs:job?.runs, err:await page.locator("#err").innerText()}), {cause:err});
+      throw Error(JSON.stringify({limit, status:job?.status, runs:job?.runs, screenImages:await page.locator("#screens img").count(), screenCards:await page.locator("#screens figure").count(), events:job?.events?.slice(-12), err:await page.locator("#err").innerText()}), {cause:err});
+    } finally {
+      release();
     }
     await page.waitForFunction(() => document.querySelector("#status").textContent === "已完成");
     const { job } = await (await fetch(base + "/api/state")).json();

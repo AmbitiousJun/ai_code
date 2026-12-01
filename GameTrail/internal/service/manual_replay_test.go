@@ -61,7 +61,7 @@ func TestManualReplayDriverEndsBeforeReady(t *testing.T) {
 func TestManualReplayCancellationPreservesCheckpoint(t *testing.T) {
 	s := testService(t)
 	s.DriverPath = filepath.Join(t.TempDir(), "driver.js")
-	script := `const input=require('node:readline').createInterface({input:process.stdin});input.on('line',line=>{const m=JSON.parse(line);if(m.type==='start')console.log(JSON.stringify({type:'ready'}));if(m.method==='replay')console.log(JSON.stringify({type:'event',event:{kind:'replaying'}}));if(m.method==='cancel'){console.log(JSON.stringify({type:'result',result:{}}));process.exit(0)}});`
+	script := `const input=require('node:readline').createInterface({input:process.stdin});input.on('line',line=>{const m=JSON.parse(line);if(m.type==='start')console.log(JSON.stringify({type:'ready'}));if(m.method==='replay-begin')console.log(JSON.stringify({type:'event',event:{kind:'replaying'}}));if(m.method==='cancel'){console.log(JSON.stringify({type:'result',result:{}}));process.exit(0)}});`
 	if err := os.WriteFile(s.DriverPath, []byte(script), 0600); err != nil {
 		t.Fatal(err)
 	}

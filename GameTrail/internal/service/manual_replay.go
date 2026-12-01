@@ -40,7 +40,7 @@ func (s *Service) executeManualReplay(ctx context.Context, run int, start M, pat
 			go func() {
 				var stepErr error
 				if len(paths) > 0 {
-					_, stepErr = d.command(ctx, "replay", M{"path": paths[i]})
+					stepErr = d.replayPath(ctx, obj(paths[i]), obj(start["cfg"]), emit)
 				}
 				_, closeErr := d.command(ctx, "close", M{})
 				if stepErr == nil && closeErr != nil {

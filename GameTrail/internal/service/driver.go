@@ -35,6 +35,7 @@ type driver struct {
 	writeErr       error
 	kill           func()
 	terminalResult bool
+	recoveryCancel context.CancelFunc
 }
 
 func newDriver(in io.WriteCloser, kill func()) *driver {
@@ -184,7 +185,7 @@ func (d *driver) send(v M) error {
 	}
 }
 func (d *driver) command(ctx context.Context, method string, args M) (any, error) {
-	if method != "replay" && method != "explore-reset" {
+	if method != "replay" && method != "explore-reset" && !strings.HasPrefix(method, "replay-") {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
@@ -202,6 +203,9 @@ func (d *driver) command(ctx context.Context, method string, args M) (any, error
 	e := d.send(M{"type": "command", "id": id, "method": method, "args": args})
 	if e != nil {
 		return nil, e
+	}
+	if (method == "close" || method == "cancel") && d.recoveryCancel != nil {
+		d.recoveryCancel()
 	}
 	response := func(v M) (any, error) {
 		if str(v["error"]) != "" {
@@ -233,6 +237,10 @@ func (s *Service) cacheRPC(method string, args []any, transferDir string) (any, 
 	}
 	method = strings.TrimPrefix(method, "cache.")
 	switch method {
+	case "lookup":
+		return s.cache.lookup(str(at(0)), obj(at(1)), str(at(2)), transferDir)
+	case "storePolicy":
+		return s.cache.storePolicy(str(at(0)), obj(at(1)), str(at(2)), obj(at(3))), nil
 	case "key":
 		return cacheKey(str(at(0))), nil
 	case "get":
@@ -289,6 +297,9 @@ func (s *Service) cacheRPC(method string, args []any, transferDir string) (any, 
 	return nil, fmt.Errorf("未知 RPC %s", method)
 }
 func (s *Service) executeDriver(ctx context.Context, run int, start M, onEvent func(M), onCheckpoint func(int) error, onReady ...func(*driver)) (M, []any, error) {
+	var eventMu sync.Mutex
+	parentEvent := onEvent
+	onEvent = func(event M) { eventMu.Lock(); defer eventMu.Unlock(); parentEvent(event) }
 	transferDir, e := os.MkdirTemp(s.root, ".driver-")
 	if e != nil {
 		return nil, nil, e
@@ -299,6 +310,7 @@ func (s *Service) executeDriver(ctx context.Context, run int, start M, onEvent f
 		return nil, nil, e
 	}
 	start["transferDir"] = transferDir
+	start["control"] = M{"probeMs": 3000, "stallMs": 30000}
 	cmd := exec.CommandContext(ctx, s.NodePath, s.DriverPath)
 	hideCommandWindow(cmd)
 	cmd.Stderr = os.Stderr
@@ -314,6 +326,9 @@ func (s *Service) executeDriver(ctx context.Context, run int, start M, onEvent f
 	var terminateOnce sync.Once
 	terminate := func() { terminateOnce.Do(func() { terminateDriver(cmd) }) }
 	d := newDriver(in, terminate)
+	controlCtx, cancelControl := context.WithCancel(ctx)
+	d.recoveryCancel = cancelControl
+	defer cancelControl()
 	defer d.shutdown(nil)
 	processDone := make(chan struct{})
 	defer close(processDone)
@@ -346,6 +361,92 @@ func (s *Service) executeDriver(ctx context.Context, run int, start M, onEvent f
 	var result M
 	var library []any
 	var failure error
+	var readyOnce sync.Once
+	type rpcJob struct {
+		value      M
+		checkpoint bool
+	}
+	cacheQueue := make(chan rpcJob, 256)
+	checkpointQueue := make(chan rpcJob, 32)
+	recoveryQueue := make(chan rpcJob, 1)
+	recoveryGate := make(chan struct{}, 1)
+	var workers sync.WaitGroup
+	var rpcFailureMu sync.Mutex
+	var rpcFailure error
+	rpcCtx, cancelRPC := context.WithCancel(ctx)
+	defer cancelRPC()
+	failRPC := func(err error) {
+		rpcFailureMu.Lock()
+		if rpcFailure == nil {
+			rpcFailure = err
+		}
+		rpcFailureMu.Unlock()
+		cancelRPC()
+		d.shutdown(err)
+	}
+	reply := func(v M, value any, err error) {
+		if v["id"] == nil {
+			return
+		}
+		response := M{"type": "rpcResult", "id": v["id"], "result": value}
+		if err != nil {
+			response["error"] = err.Error()
+		}
+		if err = d.send(response); err != nil && !d.hasTerminalResult() {
+			failRPC(err)
+		}
+	}
+	policy := &browserRecovery{row: obj(start["row"]), session: start["session"] == true, wait: sleepExploration, emit: onEvent}
+	worker := func(queue <-chan rpcJob, kind string) {
+		defer workers.Done()
+		for job := range queue {
+			v := job.value
+			if rpcCtx.Err() != nil {
+				if kind == "recovery" {
+					<-recoveryGate
+				}
+				continue
+			}
+			var value any
+			var err error
+			switch kind {
+			case "checkpoint":
+				next := v["nextPath"]
+				if job.checkpoint {
+					next = atArg(v, 0)
+				}
+				err = onCheckpoint(int(num(next)))
+			case "recovery":
+				value = policy.decide(controlCtx, obj(atArg(v, 0)))
+			default:
+				value, err = s.cacheRPC(str(v["method"]), arr(v["args"]), transferDir)
+			}
+			reply(v, value, err)
+			if kind == "recovery" {
+				<-recoveryGate
+			}
+			if kind == "checkpoint" && err != nil {
+				failRPC(err)
+			}
+		}
+	}
+	for i := 0; i < 4; i++ {
+		workers.Add(1)
+		go worker(cacheQueue, "cache")
+	}
+	workers.Add(2)
+	go worker(checkpointQueue, "checkpoint")
+	go worker(recoveryQueue, "recovery")
+	enqueue := func(queue chan rpcJob, job rpcJob) {
+		select {
+		case queue <- job:
+		default:
+			reply(job.value, nil, errors.New("浏览器 RPC 队列已满"))
+			if job.checkpoint {
+				failRPC(errors.New("断点队列已满"))
+			}
+		}
+	}
 	scanner := bufio.NewScanner(out)
 	scanner.Buffer(make([]byte, 65536), 64*1024*1024)
 	for scanner.Scan() {
@@ -357,7 +458,7 @@ func (s *Service) executeDriver(ctx context.Context, run int, start M, onEvent f
 		switch v["type"] {
 		case "ready":
 			if len(onReady) > 0 && onReady[0] != nil {
-				onReady[0](d)
+				readyOnce.Do(func() { onReady[0](d) })
 			}
 		case "event":
 			onEvent(obj(v["event"]))
@@ -380,25 +481,23 @@ func (s *Service) executeDriver(ctx context.Context, run int, start M, onEvent f
 				}
 			}
 		case "rpc":
-			var value any
-			var rpcErr error
-			if v["method"] == "checkpoint" {
-				rpcErr = onCheckpoint(int(num(atArg(v, 0))))
-			} else {
-				value, rpcErr = s.cacheRPC(str(v["method"]), arr(v["args"]), transferDir)
-			}
-			reply := M{"type": "rpcResult", "id": v["id"], "result": value}
-			if rpcErr != nil {
-				reply["error"] = rpcErr.Error()
-			}
-			if e = d.send(reply); e != nil {
-				failure = e
+			switch v["method"] {
+			case "checkpoint":
+				enqueue(checkpointQueue, rpcJob{value: v, checkpoint: true})
+			case "recovery":
+				select {
+				case recoveryGate <- struct{}{}:
+					enqueue(recoveryQueue, rpcJob{value: v})
+				default:
+					reply(v, nil, errors.New("浏览器恢复请求重复"))
+				}
+			default:
+				enqueue(cacheQueue, rpcJob{value: v})
 			}
 		case "checkpoint":
-			if e = onCheckpoint(int(num(v["nextPath"]))); e != nil {
-				failure = e
-			}
+			enqueue(checkpointQueue, rpcJob{value: v})
 		case "result":
+			cancelControl()
 			result = obj(v["result"])
 			library = arr(v["library"])
 			if v["error"] != nil {
@@ -413,6 +512,26 @@ func (s *Service) executeDriver(ctx context.Context, run int, start M, onEvent f
 			break
 		}
 	}
+	cancelControl()
+	if scanErr := scanner.Err(); scanErr != nil && failure == nil {
+		failure = scanErr
+	}
+	if result == nil || failure != nil {
+		cancelRPC()
+	}
+	if failure != nil {
+		d.shutdown(failure)
+		terminate()
+	}
+	close(cacheQueue)
+	close(checkpointQueue)
+	close(recoveryQueue)
+	workers.Wait()
+	rpcFailureMu.Lock()
+	if failure == nil {
+		failure = rpcFailure
+	}
+	rpcFailureMu.Unlock()
 	if e = scanner.Err(); e != nil && failure == nil {
 		failure = e
 	}
