@@ -4,19 +4,23 @@ const {replay, routeOf, watchFrames, rememberCanvas, clickPoint} = require('./ma
 const {installManualActions} = require('./manual-actions');
 const {locatePixels} = require('./pixel-button');
 const {captureMatchFrame} = require('./preview');
+const {abortable} = require('./browser-lifecycle');
 class BrowserSession {
   constructor(row, cfg, cache, emit, shot, preview) {
     Object.assign(this,{row,cfg,cache,emit,shot,preview});
     this.controller = new AbortController();
+    this.closeController = new AbortController();
     this.recording = false;
     this.generation = 0; this.reopenWaiters = [];
+    this.closed = false; this.ended = false;
   }
   async open() {
     let ready, failed;
     const opened = new Promise((resolve,reject) => {ready=resolve;failed=reject;});
     const hooks = {
       retryEntry:true, previewMain:true,
-      install: async (ctx,page) => {
+      isClosed: () => this.closed,
+      install: async (ctx,page,signal) => {
         if (this.cfg.exploreMode === 'manual') await ctx.addInitScript(installManualActions);
         if (this.cfg.explore && this.cfg.exploreMode !== 'manual' && this.cfg.exploreMode !== 'source') await ctx.addInitScript(() => {
           const targets = new WeakSet();
@@ -28,6 +32,7 @@ class BrowserSession {
           };
         });
         await ctx.exposeBinding('__gtReport', ({frame,page:source},step) => {
+          if (signal.aborted || this.page !== page || this.closed) return;
           if (!this.recording || this.paused) return;
           if (this.pixelCapture && step.error) return;
           try {
@@ -48,79 +53,114 @@ class BrowserSession {
         });
       },
       interact: async (page,observed,signal) => {
+        signal.throwIfAborted();
+        if (this.closed) return;
         Object.assign(this,{page,observed,signal});
         if (this.generation) {
-          this.recording=false; this.paused=false; this.exploration=null;
+          this.recording=false; this.paused=false; this.pixelCapture=null;
           this.emit({kind:"engineRestart",message:"浏览器已重建，可以重新录入当前路径。已验证的路径已保留。"});
         }
         this.generation++;
-        for (const resolve of this.reopenWaiters.splice(0)) resolve();
-        this.stopFrames = watchFrames(page,this.row.vars.lang,url => {
-          if (this.recording && !this.paused) this.emit({kind:'recordFrame',url});
+        this.state = {page,observed,signal,row:this.row,cfg:this.cfg,
+          emit:event => { if (!signal.aborted && this.page === page && !this.closed) this.emit(event); }};
+        for (const waiter of this.reopenWaiters.splice(0)) waiter.resolve();
+        const stopFrames = watchFrames(page,this.row.vars.lang,url => {
+          if (!signal.aborted && this.page === page && !this.closed && this.recording && !this.paused)
+            this.emit({kind:'recordFrame',url});
         });
-        ready();
-        await new Promise(resolve => { this.release=resolve; signal.addEventListener('abort',resolve,{once:true}); });
-        this.stopFrames();
+        let release;
+        const released = new Promise(resolve => { release=resolve; });
+        this.release=release;
+        signal.addEventListener('abort',release,{once:true});
+        try { ready(); await released; }
+        finally {
+          signal.removeEventListener('abort',release);
+          stopFrames();
+          if (this.release === release) this.release=null;
+        }
       }
     };
-    this.running = runOne(this.row,this.cfg,this.cache,this.controller.signal,this.emit,[],this.shot,this.preview,hooks);
-    this.running.catch(failed);
-    await opened;
+    const runSignal=AbortSignal.any([this.controller.signal,this.closeController.signal]);
+    this.running = runOne(this.row,this.cfg,this.cache,runSignal,this.emit,[],this.shot,this.preview,hooks).catch(error => {
+      if (this.closed && error === this.closeController.signal.reason && !this.controller.signal.aborted)
+        return {clicks:0,frames:0,uniqueGET:0};
+      throw error;
+    });
+    this.running.then(() => this.finish(),error => { this.finish(error); failed(error); });
+    await Promise.race([opened,this.running.then(() => { throw Error('浏览器会话在打开前已结束'); })]);
+  }
+  finish(error) {
+    this.ended=true; this.failure=error;
+    this.rejectWaiters(error || Error('浏览器会话已结束'));
+  }
+  rejectWaiters(error) { for (const waiter of this.reopenWaiters.splice(0)) waiter.reject(error); }
+  waitForReopen(generation) {
+    if (this.closed || this.ended || this.controller.signal.aborted)
+      return Promise.reject(this.failure || this.controller.signal.reason || Error('浏览器会话已关闭'));
+    if (this.generation !== generation) return Promise.resolve();
+    return new Promise((resolve,reject) => this.reopenWaiters.push({resolve,reject}));
   }
   async call(method,args={}) {
+    if (method === 'close') {
+      this.closed=true; this.recording=false;
+      if (this.release && !this.signal.aborted) this.release();
+      else this.closeController.abort(Error('浏览器会话已关闭'));
+      this.rejectWaiters(Error('浏览器会话已关闭'));
+      return {};
+    }
+    while (true) {
+      if (this.closed || this.ended) throw this.failure || Error('浏览器会话已关闭');
+      const generation=this.generation, state=this.state;
+      if (!state) throw Error('浏览器会话尚未打开');
+      try { return await abortable(() => this.callCurrent(method,args,state),state.signal); }
+      catch (error) {
+        if (!state.signal.aborted || this.controller.signal.aborted || this.closed || this.ended) throw error;
+        await this.waitForReopen(generation);
+        if (method !== 'replay') throw Error('ENGINE_RESTART: 浏览器已重建');
+      }
+    }
+  }
+  async callCurrent(method,args,state) {
+    const {page,observed,signal,emit}=state;
     if (!this.page) throw Error('浏览器会话尚未打开');
     if (method === 'record-start') {this.recording=true;this.paused=false;return {};}
     if (method === 'record-stop') {this.recording=false;return {};}
     if (method === 'record-pause') {this.paused=!!args.paused;return {};}
     if (method === 'replay') {
-      while (true) {
-        const generation=this.generation, signal=this.signal;
-        try { await replay(this.page,args.path,signal,this.emit,this.observed,this.row.vars.lang,this.cfg,this.shot); return {}; }
-        catch (error) {
-          if (!signal.aborted || this.controller.signal.aborted) throw error;
-          if (this.generation === generation) await Promise.race([
-            new Promise(resolve => this.reopenWaiters.push(resolve)),
-            this.running.then(() => { throw error; }, e => { throw e; })
-          ]);
-        }
-      }
+      await replay(page,args.path,signal,emit,observed,this.row.vars.lang,this.cfg,this.shot); return {};
     }
-    if (method === 'freeze') return {bytes:(await captureMatchFrame(this.page,3000)).toString('base64')};
+    if (method === 'freeze') return {bytes:(await captureMatchFrame(page,3000)).toString('base64')};
     if (method === 'input') {
-      const size=this.page.viewportSize();
+      const size=page.viewportSize();
       if (!size || ![args.x,args.y].every(n=>Number.isFinite(n) && n>=0 && n<1)) throw Error('操作位置无效');
-      await clickPoint(this.page,{x:args.x*size.width,y:args.y*size.height},!!this.row.device.hasTouch);return {};
+      await clickPoint(page,{x:args.x*size.width,y:args.y*size.height},!!this.row.device.hasTouch);return {};
     }
     if (method === 'pixels') {
       const template=args.template;
-      if (template.side === 32) await rememberCanvas(this.page,template,this.row.vars.lang);
-      const point=await locatePixels(this.page,template,this.cfg.pixelSimilarity,3000,this.signal);
+      if (template.side === 32) await rememberCanvas(page,template,this.row.vars.lang);
+      signal.throwIfAborted();
+      const point=await locatePixels(page,template,this.cfg.pixelSimilarity,3000,signal);
+      signal.throwIfAborted();
       if (!point) throw Error('无法唯一匹配选区，请框入更有辨识度的完整图案');
       const previousPause=this.paused; this.paused=false;
       const capture=this.pixelCapture={bindings:[]};
       try {
-        await clickPoint(this.page,point,!!this.row.device.hasTouch);
-        await require('node:timers/promises').setTimeout(250,undefined,{signal:this.signal});
+        await clickPoint(page,point,!!this.row.device.hasTouch);
+        await require('node:timers/promises').setTimeout(250,undefined,{signal});
         const step=capture.bindings.length === 1 ? {...capture.bindings[0],pixels:template} : {kind:'PixelButton',name:args.name || '框选按钮',route:[],pixels:template};
-        this.emit({kind:'recordStep',step}); return {step};
-      } catch (error) { this.paused=previousPause; throw error; }
-      finally { this.pixelCapture=null; }
+        emit({kind:'recordStep',step}); return {step};
+      } catch (error) { if (this.page === page && !signal.aborted) this.paused=previousPause; throw error; }
+      finally { if (this.pixelCapture === capture) this.pixelCapture=null; }
     }
-    if (method === 'close') {this.release(); return {};}
     if (method.startsWith('explore-') || method.startsWith('source-')) {
-      const signal=this.signal, generation=this.generation;
-      try { return await require('./exploration-operations').call(this,method,args); }
-      catch (error) {
-        if (!signal.aborted || this.controller.signal.aborted) throw error;
-        if (this.generation === generation) await Promise.race([
-          new Promise(resolve => this.reopenWaiters.push(resolve)),
-          this.running.then(() => { throw error; }, e => { throw e; })
-        ]);
-        throw Error('ENGINE_RESTART: 浏览器已重建');
-      }
+      // Exploration state belongs to this generation, including late callbacks.
+      return require('./exploration-operations').call(state,method,args);
     }
     throw Error('未知浏览器原语 '+method);
   }
-  cancel() {this.controller.abort();}
+  cancel() {
+    this.controller.abort(); this.release?.();
+    this.rejectWaiters(this.controller.signal.reason);
+  }
 }
 module.exports = {BrowserSession};
