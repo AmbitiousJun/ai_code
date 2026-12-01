@@ -63,6 +63,7 @@ function muteWebKit() {
   }
 }
 const {capturingMatchFrame} = require("./preview");
+const {abortable, closeBrowser} = require("./browser-lifecycle");
 async function runOne(row, cfg, cache, signal, emit, library, shot, onPreviewReady, manual) {
   const progress = {path:0};
   const initialPaths = library.length;
@@ -75,8 +76,11 @@ async function runOne(row, cfg, cache, signal, emit, library, shot, onPreviewRea
     try {
       return await runAttempt(row, cfg, cache, attempt, emit, library, shot, onPreviewReady, manual, recovery, progress);
     } catch (error) {
+      // Cancellation must not hide a failure to stop the previous OS process.
+      if (error.code === 'ENGINE_CLEANUP_FAILED') throw error;
       signal.throwIfAborted();
       if (!recovery.signal.aborted) throw error;
+      if (manual?.isClosed?.()) return {clicks:0,frames:0,uniqueGET:0};
       const reason = recovery.signal.reason;
       if (restarts === maxRestarts) {
         throw Object.assign(Error(`浏览器重建 ${restarts} 次后仍失败 · ${reason.message}`, {cause:reason}),
@@ -85,6 +89,7 @@ async function runOne(row, cfg, cache, signal, emit, library, shot, onPreviewRea
       restarts++;
       emit({kind:"warning", message:reason.message + "，3 秒后从入口重建实例"});
       await require("node:timers/promises").setTimeout(3000, undefined, {signal});
+      if (manual?.isClosed?.()) return {clicks:0,frames:0,uniqueGET:0};
       if (row.phase === "record") throw reason;
       if (row.phase === "discover") library.length = initialPaths;
     }
@@ -99,10 +104,13 @@ async function runAttempt(row, cfg, cache, signal, emit, library, shot, onPrevie
   }
   const browserType = process.platform === "win32" && d.engine === "webkit"
     ? require("webkit-win").webkit : pw[d.engine];
-  const server = await browserType.launchServer({...opts, host:"127.0.0.1"});
+  const server = await browserType.launchServer({...opts, host:"127.0.0.1", timeout:30000});
   let browser, monitor, closing = false;
   let killed;
-  const stop = () => killed ??= server.kill().catch(() => {});
+  const stop = () => killed ??= Promise.resolve().then(() => server.kill()).catch(() => {});
+  const wait = work => abortable(work, signal);
+  const publish = emit;
+  emit = event => { if (!closing && !signal.aborted) publish(event); };
   signal.addEventListener("abort", stop, { once: true });
   let audioGuard, ctx;
   try {
@@ -122,7 +130,7 @@ async function runAttempt(row, cfg, cache, signal, emit, library, shot, onPrevie
       } catch { /* Navigation can replace a frame while probing. */ }
       finally { probing = false; }
     }, 3000);
-    browser = await browserType.connect(server.wsEndpoint(), {timeout:30000});
+    browser = await wait(() => browserType.connect(server.wsEndpoint(), {timeout:30000}));
     browser.once("disconnected", () => recover("浏览器连接已断开"));
     signal.throwIfAborted();
     if (process.platform === "win32" && d.engine === "webkit") {
@@ -130,7 +138,7 @@ async function runAttempt(row, cfg, cache, signal, emit, library, shot, onPrevie
       audioGuard = require("node:child_process").spawn(executable,
         [String(process.pid), path.dirname(browserType.executablePath())],
         { windowsHide: true, stdio: "ignore" });
-      await require("node:events").once(audioGuard, "spawn");
+      await wait(() => require("node:events").once(audioGuard, "spawn"));
       audioGuard.once("exit", (code) => {
         if (audioGuard && !signal.aborted)
           emit({ kind: "warning", message: "Windows 音频静音进程意外退出 · " + code });
@@ -138,19 +146,19 @@ async function runAttempt(row, cfg, cache, signal, emit, library, shot, onPrevie
     }
     const { id, name, engine, defaultBrowserType, ...device } = d;
     const locale = row.vars.lang || d.locale || "en-US";
-    ctx = await browser.newContext({
+    ctx = await wait(() => browser.newContext({
       ...device,
       locale,
       serviceWorkers: "block",
-    });
-    if (engine === "webkit") await ctx.addInitScript(muteWebKit);
+    }));
+    if (engine === "webkit") await wait(() => ctx.addInitScript(muteWebKit));
     const observed = { quietMs: (cfg.quietSeconds ?? 1) * 1000, hasTouch: !!d.hasTouch, active: new Set(), paths: new Set(), lastGET: 0, frames: 0, entry: row.url },
       seen = new Set(),
       pending = new Set(),
       hits = new WeakSet();
     if (cfg.explore && cfg.exploreMode === "source")
-      await ctx.addInitScript(require("./frame-functions").installFrameScanner);
-    else if (cfg.explore && !manual) await ctx.addInitScript(() => {
+      await wait(() => ctx.addInitScript(require("./frame-functions").installFrameScanner));
+    else if (cfg.explore && !manual) await wait(() => ctx.addInitScript(() => {
       const targets = new WeakSet();
       Object.defineProperty(window, "__gameTrailTargets", { value: targets });
       const register = EventTarget.prototype.addEventListener;
@@ -159,15 +167,15 @@ async function runAttempt(row, cfg, cache, signal, emit, library, shot, onPrevie
           targets.add(this);
         return register.call(this, type, listener, options);
       };
-    });
-    page = await ctx.newPage();
+    }));
+    page = await wait(() => ctx.newPage());
     observed.progress = progress;
     page.once("crash", () => recover("游戏页面崩溃"));
     page.once("close", () => recover("游戏页面意外关闭"));
     if (row.phase === "replay" || manual?.retryEntry)
       observed.entryRetry = error => emit({kind:"warning", url:row.url,
         message:"入口加载失败，3 秒后重试 · " + error.message.split("\n")[0]});
-    if (manual?.install) await manual.install(ctx, page);
+    if (manual?.install) await wait(() => manual.install(ctx, page, signal));
     ctx.on("weberror", (e) =>
       emit({ kind: "warning", message: "页面脚本 · " + e.error().message }),
     );
@@ -184,7 +192,7 @@ async function runAttempt(row, cfg, cache, signal, emit, library, shot, onPrevie
       pending.add(job);
       job.catch(() => {}).finally(() => pending.delete(job));
     };
-    await ctx.route("**/*", async (route) => {
+    await wait(() => ctx.route("**/*", async (route) => {
       try {
         const req = route.request();
         if (req.method() === "GET" && reusable(req)) {
@@ -205,7 +213,7 @@ async function runAttempt(row, cfg, cache, signal, emit, library, shot, onPrevie
         });
         await route.continue().catch(() => {});
       }
-    });
+    }));
     ctx.on("request", (r) => {
       if (r.method() === "GET") {
         seen.add(r.url());
@@ -286,52 +294,48 @@ async function runAttempt(row, cfg, cache, signal, emit, library, shot, onPrevie
         if (!target || target.isClosed() || signal.aborted || capturingMatchFrame(target)) return null;
         pendingFrame ||= target.screenshot({
           type: "jpeg", quality: 60, scale: "css", timeout: 1800,
-        }).catch(() => null).finally(() => { pendingFrame = null; });
+        }).then(bytes => signal.aborted || closing ? null : bytes)
+          .catch(() => null).finally(() => { pendingFrame = null; });
         return pendingFrame;
       });
     }
-    await loadEntry(page, observed, cfg.waitSeconds, signal);
+    await wait(() => loadEntry(page, observed, cfg.waitSeconds, signal));
     if (signal.aborted) throw Error("已取消");
     if (cfg.explore) {
       for (const frame of page.frames()) {
         // Reveal explicitly lazy frames while preserving the game's initial viewport.
         const lazy = frame.locator("iframe[loading=lazy]");
-        for (const item of (await lazy.all().catch(() => [])).slice(0, 8)) {
-          await item.scrollIntoViewIfNeeded({ timeout: 600 }).catch(() => {});
+        for (const item of (await wait(() => lazy.all().catch(() => []))).slice(0, 8)) {
+          await wait(() => item.scrollIntoViewIfNeeded({ timeout: 600 }).catch(() => {}));
         }
-        if (await lazy.count().catch(() => 0))
-          await frame.evaluate(() => window.scrollTo(0, 0)).catch(() => {});
+        if (await wait(() => lazy.count().catch(() => 0)))
+          await wait(() => frame.evaluate(() => window.scrollTo(0, 0)).catch(() => {}));
       }
     }
     let clicks = 0;
     try {
-      if (manual) await manual.interact(page, observed, signal);
+      if (manual) await wait(() => manual.interact(page, observed, signal));
 
     } finally {
       // A step timeout can precede the watchdog. Verify renderer liveness before committing it.
-      if (!signal.aborted) await Promise.all(ctx.pages().flatMap(p =>
-        p.frames().map(f => f.evaluate(() => 1).catch(() => {}))));
+      if (!signal.aborted) await wait(() => Promise.all(ctx.pages().flatMap(p =>
+        p.frames().map(f => f.evaluate(() => 1).catch(() => {})))));
     }
     if (!signal.aborted)
-      await page.screenshot({ path: shot, timeout: 4000 }).catch(() => {});
-    await Promise.race([Promise.allSettled([...pending]), sleep(1500)]);
+      await wait(() => page.screenshot({ path: shot, timeout: 4000 }).catch(() => {}));
+    await wait(() => Promise.race([Promise.allSettled([...pending]), sleep(1500)]));
     signal.throwIfAborted();
     return { clicks, frames: observed.frames, uniqueGET: seen.size };
   } finally {
     closing = true;
     clearInterval(monitor);
-    const force = setTimeout(stop, 5000);
     try {
-      if (signal.aborted) await stop();
-      await ctx?.close().catch(() => {});
-      await browser?.close().catch(() => {});
-      await server.close().catch(() => {});
+      await closeBrowser(server, browser, ctx, stop, signal.aborted);
     } finally {
-      clearTimeout(force);
       signal.removeEventListener("abort", stop);
+      audioGuard?.kill();
+      audioGuard = null;
     }
-    audioGuard?.kill();
-    audioGuard = null;
   }
 }
 module.exports = { runOne };
