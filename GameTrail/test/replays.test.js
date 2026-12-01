@@ -8,7 +8,7 @@ const os = require("node:os");
 const path = require("node:path");
 const {setTimeout: delay} = require("node:timers/promises");
 const {PNG, jpegjs} = require("playwright-core/lib/utilsBundle");
-const {replay, pixelThreshold} = require("../src/manual");
+const {replay, pixelThreshold} = require("./reference/manual");
 const {ReplayStore} = require("./reference/replay-store");
 
 test("截图降幅每两轮递增，单轮最多降三个百分点", () => {

@@ -36,7 +36,11 @@ Windows x64 便携版为 dist/GameTrail-0.6.17.exe（0.6.17）。双击后进入
 
 ## 架构和运行边界
 
-Wails v3.1.0 桌面窗口保留原 HTML/CSS/JavaScript 工作台，通过 HTTP JSON 调用 Go 服务。Go 负责设置、任务调度、报告、SQLite 缓存和重放持久化；纯 Go SQLite 驱动为 modernc.org/sqlite。Playwright 两套锁定版本以私有 Node 驱动运行，通过持久 NDJSON 进程通道接收浏览器操作；Node 不再托管 HTTP 服务或 SQLite。服务只绑定 127.0.0.1，默认选用空闲端口。UI 每 600 毫秒按事件序号增量读取最近的请求；完整事件逐行写入任务目录。预览展开且工作台可见时，前端独立请求 /api/preview，按任务和运行序号获取当前环境最新打开页面的 JPEG 截图。列表按运行序号分别展示各实例的浏览器截图，不会发起第二次游戏导航。每个实例在内存中保留最近一帧和采集时间。预览请求立即返回已有 JPEG，首帧未就绪时返回 204。可见工作台的轮询按需触发后台采集，每个实例最多每秒启动一次，录制窗口使用 100 毫秒间隔；同一实例同时只采集一张预览图，正在获取匹配或冻结 JPEG 时跳过预览采集。工作台显示画面距今秒数。手动框选的 JPEG 截图解码、20×20 和 32×32 样本匹配由 Go 原生 CPU 执行，保留原 RGB 与亮度/颜色/特征点评分、扫描网格和多倍率去重规则。所有环境共享 1–4 个并发计算名额（逻辑核数减一），等待和计算均可取消，每个回放环境一次提交一张图。失败诊断图复用对应原始 JPEG。服务一次执行一个任务，SQLite 写锁使同一数据目录只有一个服务实例。
+Wails v3.1.0 桌面窗口保留原 HTML/CSS/JavaScript 工作台，通过 HTTP JSON 调用 Go 服务。Go 负责设置、任务调度、报告、SQLite 缓存和重放持久化；纯 Go SQLite 驱动为 modernc.org/sqlite。单路径回放的步骤顺序、截图阈值下降、触摸遮罩重试、点击后 GET 等待、后代 frame 验证，以及浏览器重建和入口重试决策由 Go 执行。Playwright 两套锁定版本以私有 Node 驱动运行，通过持久 NDJSON 进程通道接收浏览器操作。Node 保留页面原语、初次导航的 GET 稳定等待、网络和进程观测及实际进程清理；每条回放命令携带浏览器代号，旧会话的迟到结果不能推进新会话。缓存 RPC 由有界工作队列处理，断点和恢复使用独立队列；驱动输出串行写入并合并待发送预览。服务只绑定 127.0.0.1，默认选用空闲端口。
+
+UI 每 600 毫秒按事件序号增量读取最近的请求；完整事件逐行写入任务目录。预览展开且工作台可见时，前端独立请求 /api/preview，按任务和运行序号获取当前环境最新打开页面的 JPEG 截图。列表按运行序号分别展示各实例的浏览器截图，不会发起第二次游戏导航。每个实例在内存中保留最近一帧和采集时间。预览请求立即返回已有 JPEG，首帧未就绪时返回 204。可见工作台的轮询按需触发后台采集，每个实例最多每秒启动一次，录制窗口使用 100 毫秒间隔；同一实例同时只采集一张预览图，正在获取匹配或冻结 JPEG 时跳过预览采集。工作台显示画面距今秒数。
+
+手动框选的 JPEG 截图解码、20×20 和 32×32 样本匹配由 Go 原生 CPU 执行，保留原 RGB 与亮度/颜色/特征点评分、扫描网格和多倍率去重规则。所有环境共享最多 4 个计算名额，同时受逻辑核数与 GOMAXPROCS 限制，尽量留出一核，至少保留 1 个名额。每个回放环境一次提交一张图；单图可使用空闲名额并行扫描候选区块，小网格保持串行，结果按原扫描顺序归并。等待和计算均可取消，失败诊断图复用对应原始 JPEG。服务一次执行一个任务，SQLite 写锁使同一数据目录只有一个服务实例。
 
 任务调度器将模板组合与设备预设展开为运行列表。每个实例通过仅绑定回环地址的 Playwright BrowserServer 持有独立浏览器进程。每 3 秒探测各页面和子 frame 的脚本响应，持续 30 秒无响应、主页面崩溃或浏览器断开时销毁并重建当前实例。批量回放从受影响的路径入口重试。手动录入回到入口并保留已验证路径，自动发现重新探索当前组。每个运行启动静音的无头浏览器（Chromium 显式使用 --mute-audio 启动，Windows 上使用新版无头模式，由浏览器为 WebGL 选择可用的图形后端，WebKit 在每个 frame 初始化时静音 Web Audio 输出，并在媒体加载、播放和音量变化时保持静音；Windows 版另在导航前启动音频助手，每 100 毫秒检查输出设备，将当前服务所属 WebKit 进程新建的 Windows 音频会话设为静音，随浏览器退出），在导航前注册上下文级请求/响应、失败和子 frame 导航监听。页面正常发出的 POST 会保留原方法。浏览器实际访问的第三方资源同样记入报告。游戏自己的动态 JS、嵌套 frame 和接口由浏览器执行。Service Worker 默认禁用以保证请求可观察，因此依赖其离线逻辑的站点可能表现不同。
 
@@ -58,6 +62,8 @@ Wails v3.1.0 桌面窗口保留原 HTML/CSS/JavaScript 工作台，通过 HTTP J
 
 SQLite 保存键、大小、命中次数、最近使用时间、到期时间和响应头。静态资源按 URL 的协议、主机、端口和路径计算 SHA-256，以摘要作为索引键和正文文件名。查询参数、片段、设备、语言、Cookie 和来源页面不参与区分。例如同一站点的 /asset.png?v=1 与 /asset.png?v=2 在有效期内复用同一份文件。0.3.1 及更早版本的索引只保存旧键的哈希，升级后按新键重新积累，旧条目计入容量并按原淘汰规则处理。
 
+条目数、正文总字节数和命中总数在启动时从 SQLite 初始化，之后随索引事务维护，状态轮询无需反复汇总全表。正文先在锁外准备，发布前重校容量、重复键及清空状态；容量不足时按原规则批量淘汰。删除暂存文件在事务失败时恢复，启动时按索引恢复或清理，清空失败后可重试。
+
 浏览器原生静态资源以及 fetch/XHR 加载的常见图片、音视频、字体、JSON 和游戏包均可缓存，仅接收 GET 200。遵守 max-age、Expires，并可用 Last-Modified 估算最长一天的有效期。缺少这些信息时，扩展名前带 5–64 位十六进制指纹的静态资源估算有效期为一小时并扣除 Age，其余重新请求。带 Authorization、Range、条件请求头、常见凭据查询参数或明确要求回源的请求绕过缓存。响应带 Set-Cookie、private、no-store、no-cache 或 Vary 指定 Cookie、Authorization、* 时跳过。WebKit 静态资源请求中的 no-cache、Pragma: no-cache 和 max-age=0 允许复用相同来源及路径的有效缓存。请求 no-store 仍绕过缓存。单条正文超过容量时跳过写入。写入会超出容量时才淘汰旧条目，先淘汰命中次数最少的条目，次数相同时先淘汰最久未使用的条目。命中数跨任务保存。
 
 在时间线选择“缓存写入与跳过”，可查看符合资源类型的网络 GET 200 的写入结果、策略跳过原因或正文读取失败。逐请求日志以 kind=cacheDecision 保存这些事件。
@@ -72,9 +78,11 @@ source=network 表示浏览器观察到网络响应，cache 表示本机命中�
 | internal/service/config.go、presets.json | 默认配置、设备、输入校验、变量展开、分组与环境排序 |
 | internal/service/scheduler.go、exploration.go | Go 任务调度、按钮 DFS、源码候选顺序、路径记录、探索重放、GET 稳定策略及报告 |
 | internal/service/manual_record.go、manual_replay.go | Go 手动录入、验证、重录与逐路径回放状态机 |
+| internal/service/replay_steps.go、browser_recovery.go | Go 单路径回放策略、阈值与遮罩重试、GET/frame 验证、浏览器重建和入口重试决策 |
 | internal/service/cache.go、replay.go、driver.go、service.go | modernc SQLite 缓存/断点、API、NDJSON 浏览器 IPC、文件传输与服务生命周期 |
 | internal/pixels/ | 有界并发、可取消的 20/32 像素匹配、PNG 图标轮廓、画布采样、Vision/Tesseract 调用及 TSV 解析 |
 | src/browser-driver.js、browser-session.js、browser-config.js | 私有 Playwright 驱动、持久浏览器会话与页面操作所需缺省参数 |
+| src/driver-output.js | 有界 NDJSON 输出队列、串行写入、预览合并与输出故障终止 |
 | src/runner.js、browser-lifecycle.js、preview.js | 浏览器启动、网络/frame 观测、缓存 RPC、预览截图、按代取消与有界进程树清理 |
 | src/exploration-operations.js、explore.js、frame-functions.js | DOM/Cocos/OCR 候选页面操作、点击/导航观察、frame 内源码扫描与函数调用；调度决策由 Go 执行 |
 | src/manual.js、manual-actions.js | 录制输入与 DOM/Cocos 绑定、frame 定位、语义/像素点击等页面原语 |
@@ -83,6 +91,7 @@ source=network 表示浏览器观察到网络响应，cache 表示本机命中�
 | native/GameTrail.ico、GameTrail.icns、winres.json、vision.swift | 两平台图标、Windows PE 图标/版本/高 DPI 资源模板与 Apple Vision OCR |
 | native/windows-webkit/ | WebKit 音频助手、LibreSSL SNI 补丁和许可证；安装及打包核对原 DLL 哈希 |
 | scripts/host-go.cjs、package-win.ps1、package-mac.sh、install-browsers.js | 本机平台 Go 启动/测试、单 EXE/App 打包和锁定浏览器安装 |
+| scripts/perf-cache.cjs | 使用独立临时数据和本机站点测量冷暖缓存、串行及并发加载 |
 | test/reference/ | 旧 SQLite/配置、DFS/源码/录入/图像算法及启动器快照，仅作回归参照，不进入发行包；旧 Node HTTP 服务已删除 |
 | test/、internal/*/*_test.go | Go API/状态机/真实浏览器、旧格式 SQLite、原算法对照、UI 并发、取消及性能验证 |
 | package.json、package-lock.json、go.mod、go.sum | 启动/构建命令及 Node/Go 依赖锁定 |
@@ -204,3 +213,25 @@ Windows x64 发行包验收使用单文件 EXE、独立数据目录、5 秒 GET 
 Windows 构建使用固定版本 go-winres 生成 RT_GROUP_ICON/RT_ICON、版本信息及高 DPI manifest，并提取成品资源逐个核对 16/32/64/128/256 像素图像哈希。Wails 窗口使用同一 ICO 的 256 像素 PNG。npm 的 Go 启动和测试入口会显式选用本机 GOOS/GOARCH，覆盖机器上遗留的交叉编译配置。
 
 迁移兼容性验收使用旧 SQLite 格式保存的 20×20 与 32×32 图案，在图案移位后由真实 Chromium 和 WebKit 分别命中两次，共完成 4 次实际点击与 2 个环境断点。Go API 调度另覆盖 A→B/A→C 两条 DFS 分支和源码创建子 iframe 的发现/回放。
+
+### Go 回放策略回归（2026-12-01）
+
+Windows x64、Node 24.23.0 上，Go 全套测试 59 项通过、10 项跳过；单独开启真实浏览器的服务回归通过，包含 Chromium/WebKit 的旧 20×20 图案、32×32 缩放与遮罩重试、Cocos 触摸及重复目标拒绝点击共 8 个场景。Node 单并发全套 49 项通过、2 项跳过；服务竞态检测 43 项通过、9 项跳过，未报告数据竞争。入口重试文案最终调整后，3 项恢复策略测试再次通过。
+
+最终 Windows 0.6.17 便携 EXE 使用包内 Node、驱动和浏览器，在独立临时数据目录通过 9 项回归：默认双机型、自定义并发与串行的工作台预览，旧 SQLite 像素路径的并发与诊断，保存录入结果、停止、重启续跑、全量重跑与重录，以及入口 503 重试后的停止和继续。包内 PE 图标尺寸、图像哈希与版本信息均已核对；macOS 实机未验收本轮变更。
+
+### 单图并行与缓存性能（2026-12-01）
+
+Windows amd64、Intel Core i7-12700（12 核、20 逻辑核）、Go 1.27.4 上，使用相同原算法样本分别编译优化前后的像素测试程序，按“旧版 → 新版”交替运行 3 轮，每项运行 150 毫秒并取中位数。默认共享 4 个计算名额时，32×32 高误差样本由 37.563 降至 22.220 毫秒，20×20 无匹配样本由 13.945 降至 9.537 毫秒；32×32 唯一目标由 4.907 降至 4.637 毫秒。多图共享 4 个名额时，平均每图耗时 11.269 → 11.490 毫秒，未显示吞吐提升；每图分配由约 1.705 降至 1.126 MB。这些是特定匹配样本的微基准，不代表完整任务同幅提速。
+
+可在对应版本上运行同一基准；前后对照应交替运行，避免其他浏览器任务争用 CPU：
+
+```sh
+node scripts/host-go.cjs test ./internal/pixels -run '^$' -bench BenchmarkMatchingWorkloads -benchtime=150ms -count=1 -benchmem
+node scripts/host-go.cjs test -tags purego ./internal/service -run '^$' -bench BenchmarkCache -benchtime=10x -benchmem
+node scripts/perf-cache.cjs
+```
+
+缓存微基准各运行 10 次：10000 条索引的统计查询由约 770 降至 5.27 微秒；一次写入触发淘汰 256 条正文时，由 676.82 降至 265.57 毫秒，结果包含删除暂存及事务失败恢复机制。
+
+冷暖缓存脚本使用独立临时目录和本机 256 个资源。3 轮旧版与新版交替运行时，冷缓存均访问 256 个网络资源，暖缓存均不再访问资源服务端。并发 1 的冷/暖中位耗时分别为 5.96/5.77 → 5.60/6.10 秒，并发 4 为 4.23/3.95 → 5.18/3.75 秒；结果有升有降，不能证明完整加载任务普遍提速。

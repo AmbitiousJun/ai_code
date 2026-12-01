@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -294,4 +295,255 @@ func TestDriverActivePreviewWriteFailureIsFatal(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("active preview write failure was ignored")
 	}
+}
+
+func TestDriverSlowCacheDoesNotBlockCommandsPreviewOrReady(t *testing.T) {
+	s := testService(t)
+	s.cache.mu.Lock()
+	locked := true
+	defer func() {
+		if locked {
+			s.cache.mu.Unlock()
+		}
+	}()
+	s.DriverPath = filepath.Join(t.TempDir(), "driver.js")
+	script := `const input=require('readline').createInterface({input:process.stdin});const send=m=>console.log(JSON.stringify(m));input.on('line',line=>{const m=JSON.parse(line);if(m.type==='start'){send({type:'rpc',id:1,method:'stats',args:[]});send({type:'ready'});send({type:'ready'});send({type:'preview',bytes:'YQ==',time:1});}if(m.type==='command'&&m.method!=='preview'){send({type:'commandResult',id:m.id,result:{}});if(m.method==='close'){send({type:'result',result:{}});input.close();setTimeout(()=>process.exit(0),20);}}});`
+	if err := os.WriteFile(s.DriverPath, []byte(script), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	commands := make(chan error, 2)
+	finished := make(chan error, 1)
+	readyCount := 0
+	started := time.Now()
+	go func() {
+		_, _, err := s.executeDriver(ctx, 1, M{"type": "start"}, func(M) {}, func(int) error { return nil }, func(d *driver) {
+			readyCount++
+			go func() { _, e := d.command(ctx, "ping", M{}); commands <- e; _, _ = d.command(ctx, "close", M{}) }()
+		})
+		finished <- err
+	}()
+	select {
+	case err := <-commands:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("command blocked behind cache")
+	}
+	s.mu.Lock()
+	frame := s.frames[1]
+	s.mu.Unlock()
+	if str(frame["bytes"]) != "YQ==" {
+		t.Fatal("preview blocked behind cache")
+	}
+	t.Logf("command + preview latency under locked cache: %s", time.Since(started))
+	s.cache.mu.Unlock()
+	locked = false
+	if err := <-finished; err != nil {
+		t.Fatal(err)
+	}
+	if readyCount != 1 {
+		t.Fatalf("onReady calls=%d", readyCount)
+	}
+}
+
+func TestDriverCloseCancelsRecoveryBackoff(t *testing.T) {
+	s := testService(t)
+	s.DriverPath = filepath.Join(t.TempDir(), "driver.js")
+	script := `const input=require('readline').createInterface({input:process.stdin});const send=m=>console.log(JSON.stringify(m));input.on('line',line=>{const m=JSON.parse(line);if(m.type==='start'){send({type:'ready'});send({type:'rpc',id:1,method:'recovery',args:[{kind:'engine',reason:'disconnected'}]});}if(m.type==='command'&&m.method==='close'){send({type:'commandResult',id:m.id,result:{}});send({type:'result',result:{}});input.close();setTimeout(()=>process.exit(0),20);}});`
+	if err := os.WriteFile(s.DriverPath, []byte(script), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	recovering := make(chan struct{}, 1)
+	done := make(chan error, 1)
+	started := time.Now()
+	_, _, err := s.executeDriver(ctx, 1, M{"type": "start", "row": M{"phase": "replay"}}, func(v M) {
+		if v["kind"] == "warning" {
+			recovering <- struct{}{}
+		}
+	}, func(int) error { return nil }, func(d *driver) {
+		go func() {
+			select {
+			case <-recovering:
+			case <-ctx.Done():
+			}
+			_, e := d.command(ctx, "close", M{})
+			done <- e
+		}()
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = <-done; err != nil {
+		t.Fatal(err)
+	}
+	if time.Since(started) > time.Second {
+		t.Fatalf("close waited for recovery backoff: %s", time.Since(started))
+	}
+}
+
+func TestDriverCheckpointOrderAndCommitBeforeAck(t *testing.T) {
+	s := testService(t)
+	s.DriverPath = filepath.Join(t.TempDir(), "driver.js")
+	script := `const input=require('readline').createInterface({input:process.stdin});const send=m=>console.log(JSON.stringify(m));let acks=0;input.on('line',line=>{const m=JSON.parse(line);if(m.type==='start'){send({type:'rpc',id:1,method:'checkpoint',args:[1]});send({type:'rpc',id:2,method:'checkpoint',args:[2]});send({type:'ready'});}if(m.type==='rpcResult'){send({type:'event',event:{kind:'ack',nextPath:m.id}});if(++acks===2){send({type:'result',result:{}});setTimeout(()=>process.exit(0),20);}}if(m.type==='command')send({type:'commandResult',id:m.id,result:{}});});`
+	if err := os.WriteFile(s.DriverPath, []byte(script), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	committed := []int{}
+	var mu sync.Mutex
+	first := make(chan struct{})
+	release := make(chan struct{})
+	ping := make(chan error, 1)
+	go func() {
+		<-first
+		select {
+		case err := <-ping:
+			if err != nil {
+				t.Error(err)
+			}
+		case <-ctx.Done():
+		}
+		close(release)
+	}()
+	_, _, err := s.executeDriver(ctx, 1, M{"type": "start"}, func(v M) {
+		if v["kind"] == "ack" {
+			mu.Lock()
+			defer mu.Unlock()
+			if len(committed) < int(num(v["nextPath"])) {
+				t.Error("ack before commit", v, committed)
+			}
+		}
+	}, func(next int) error {
+		if next == 1 {
+			close(first)
+			<-release
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		committed = append(committed, next)
+		return nil
+	}, func(d *driver) { go func() { _, e := d.command(ctx, "ping", M{}); ping <- e }() })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(committed) != 2 || committed[0] != 1 || committed[1] != 2 {
+		t.Fatal(committed)
+	}
+}
+
+func TestDriverCancelDiscardsQueuedCacheRPCs(t *testing.T) {
+	s := testService(t)
+	s.cache.mu.Lock()
+	locked := true
+	defer func() {
+		if locked {
+			s.cache.mu.Unlock()
+		}
+	}()
+	s.DriverPath = filepath.Join(t.TempDir(), "driver.js")
+	script := `const input=require('readline').createInterface({input:process.stdin});const send=m=>console.log(JSON.stringify(m));input.on('line',line=>{const m=JSON.parse(line);if(m.type==='start'){for(let id=0;id<200;id++)send({type:'rpc',id,method:'stats',args:[]});send({type:'ready'});}if(m.method==='cancel'){send({type:'result',result:{}});setTimeout(()=>process.exit(0),20);}});`
+	if err := os.WriteFile(s.DriverPath, []byte(script), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ready := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		_, _, e := s.executeDriver(ctx, 1, M{"type": "start"}, func(M) {}, func(int) error { return nil }, func(*driver) { close(ready) })
+		done <- e
+	}()
+	<-ready
+	cancel()
+	s.cache.mu.Unlock()
+	locked = false
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+	case <-time.After(4 * time.Second):
+		t.Fatal("queued cache RPCs prevented cancellation")
+	}
+}
+
+func TestDriverTerminalDrainsCheckpointAndProtocolFailureCancelsQueue(t *testing.T) {
+	t.Run("terminal drains checkpoint", func(t *testing.T) {
+		s := testService(t)
+		s.DriverPath = filepath.Join(t.TempDir(), "driver.js")
+		script := `const input=require('readline').createInterface({input:process.stdin});input.once('line',()=>{for(const m of [{type:'rpc',id:1,method:'checkpoint',args:[7]},{type:'result',result:{complete:true}},{type:'event',event:{kind:'terminal-seen'}}])console.log(JSON.stringify(m));setTimeout(()=>process.exit(0),20);});`
+		if err := os.WriteFile(s.DriverPath, []byte(script), 0600); err != nil {
+			t.Fatal(err)
+		}
+		release, terminal := make(chan struct{}), make(chan struct{})
+		done := make(chan error, 1)
+		committed := 0
+		go func() {
+			result, _, err := s.executeDriver(context.Background(), 1, M{"type": "start"}, func(v M) {
+				if v["kind"] == "terminal-seen" {
+					close(terminal)
+				}
+			}, func(next int) error { <-release; committed = next; return nil })
+			if result["complete"] != true && err == nil {
+				err = errors.New("missing terminal")
+			}
+			done <- err
+		}()
+		<-terminal
+		select {
+		case <-done:
+			t.Fatal("returned before checkpoint commit")
+		default:
+		}
+		close(release)
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		if committed != 7 {
+			t.Fatal(committed)
+		}
+	})
+	t.Run("protocol error cancels queued work", func(t *testing.T) {
+		s := testService(t)
+		s.cache.mu.Lock()
+		locked := true
+		defer func() {
+			if locked {
+				s.cache.mu.Unlock()
+			}
+		}()
+		s.DriverPath = filepath.Join(t.TempDir(), "driver.js")
+		script := `const input=require('readline').createInterface({input:process.stdin});input.once('line',()=>{console.log(JSON.stringify({type:'ready'}));for(let id=0;id<200;id++)console.log(JSON.stringify({type:'rpc',id,method:'stats',args:[]}));console.log('{invalid');setInterval(()=>{},1000);});`
+		if err := os.WriteFile(s.DriverPath, []byte(script), 0600); err != nil {
+			t.Fatal(err)
+		}
+		ready := make(chan *driver, 1)
+		done := make(chan error, 1)
+		go func() {
+			_, _, err := s.executeDriver(context.Background(), 1, M{"type": "start"}, func(M) {}, func(int) error { return nil }, func(d *driver) { ready <- d })
+			done <- err
+		}()
+		d := <-ready
+		select {
+		case <-d.ctx.Done():
+		case <-time.After(2 * time.Second):
+			t.Fatal("internal failure did not cancel transport")
+		}
+		s.cache.mu.Unlock()
+		locked = false
+		select {
+		case err := <-done:
+			if err == nil || !strings.Contains(err.Error(), "protocol") {
+				t.Fatal(err)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("internal failure left queued work running")
+		}
+	})
 }

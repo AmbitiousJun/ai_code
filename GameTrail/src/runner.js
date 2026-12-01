@@ -64,17 +64,16 @@ function muteWebKit() {
 }
 const {capturingMatchFrame} = require("./preview");
 const {abortable, closeBrowser} = require("./browser-lifecycle");
-async function runOne(row, cfg, cache, signal, emit, library, shot, onPreviewReady, manual) {
+async function runOne(row, cfg, cache, signal, emit, library, shot, onPreviewReady, manual, control) {
   const progress = {path:0};
   const initialPaths = library.length;
-  const maxRestarts = row.phase === "replay" && row.device.engine === "webkit" && manual ? 2 : Infinity;
-  let restarts = 0;
+  let generation = 0;
   while (true) {
     signal.throwIfAborted();
     const recovery = new AbortController();
     const attempt = AbortSignal.any([signal, recovery.signal]);
     try {
-      return await runAttempt(row, cfg, cache, attempt, emit, library, shot, onPreviewReady, manual, recovery, progress);
+      return await runAttempt(row, cfg, cache, attempt, emit, library, shot, onPreviewReady, manual, recovery, progress, control, ++generation);
     } catch (error) {
       // Cancellation must not hide a failure to stop the previous OS process.
       if (error.code === 'ENGINE_CLEANUP_FAILED') throw error;
@@ -82,20 +81,16 @@ async function runOne(row, cfg, cache, signal, emit, library, shot, onPreviewRea
       if (!recovery.signal.aborted) throw error;
       if (manual?.isClosed?.()) return {clicks:0,frames:0,uniqueGET:0};
       const reason = recovery.signal.reason;
-      if (restarts === maxRestarts) {
-        throw Object.assign(Error(`浏览器重建 ${restarts} 次后仍失败 · ${reason.message}`, {cause:reason}),
-          {code:"ENGINE_REPLAY_EXHAUSTED"});
-      }
-      restarts++;
-      emit({kind:"warning", message:reason.message + "，3 秒后从入口重建实例"});
-      await require("node:timers/promises").setTimeout(3000, undefined, {signal});
-      if (manual?.isClosed?.()) return {clicks:0,frames:0,uniqueGET:0};
-      if (row.phase === "record") throw reason;
+      if (!control?.recover) throw Error('缺少 Go 浏览器恢复控制器');
+      const recoverySignal=control.closeSignal?AbortSignal.any([signal,control.closeSignal]):signal;
+      const decision=await abortable(()=>control.recover({kind:'engine',reason:reason.message,code:reason.code,generation,phase:row.phase,engine:row.device.engine,closed:!!manual?.isClosed?.()},recoverySignal),recoverySignal);
+      if (decision.closed || manual?.isClosed?.()) return {clicks:0,frames:0,uniqueGET:0};
+      if (!decision.retry) throw Object.assign(Error(decision.message||reason.message),{code:decision.code||reason.code});
       if (row.phase === "discover") library.length = initialPaths;
     }
   }
 }
-async function runAttempt(row, cfg, cache, signal, emit, library, shot, onPreviewReady, manual, recovery, progress) {
+async function runAttempt(row, cfg, cache, signal, emit, library, shot, onPreviewReady, manual, recovery, progress, control, generation) {
   const { device: d } = row;
   const opts = { headless: true };
   if (d.engine === "chromium") {
@@ -120,8 +115,9 @@ async function runAttempt(row, cfg, cache, signal, emit, library, shot, onPrevie
       if (!closing && !signal.aborted) recovery.abort(Object.assign(Error(message), {code:"ENGINE_RESTART"}));
     };
     server.once("close", () => recover("浏览器进程已退出"));
+    if (!control?.probeMs || !control?.stallMs) throw Error("缺少 Go 浏览器观测参数");
     monitor = setInterval(async () => {
-      if (Date.now() - lastReply >= 30000) return recover("浏览器连续 30 秒无响应");
+      if (Date.now() - lastReply >= control.stallMs) return recover("浏览器连续 "+(control.stallMs/1000)+" 秒无响应");
       if (probing || !page || closing) return;
       probing = true;
       try {
@@ -129,7 +125,7 @@ async function runAttempt(row, cfg, cache, signal, emit, library, shot, onPrevie
         lastReply = Date.now();
       } catch { /* Navigation can replace a frame while probing. */ }
       finally { probing = false; }
-    }, 3000);
+    }, control.probeMs);
     browser = await wait(() => browserType.connect(server.wsEndpoint(), {timeout:30000}));
     browser.once("disconnected", () => recover("浏览器连接已断开"));
     signal.throwIfAborted();
@@ -173,8 +169,13 @@ async function runAttempt(row, cfg, cache, signal, emit, library, shot, onPrevie
     page.once("crash", () => recover("游戏页面崩溃"));
     page.once("close", () => recover("游戏页面意外关闭"));
     if (row.phase === "replay" || manual?.retryEntry)
-      observed.entryRetry = error => emit({kind:"warning", url:row.url,
-        message:"入口加载失败，3 秒后重试 · " + error.message.split("\n")[0]});
+      observed.entryRetry = async error => {
+        const recoverySignal=control.closeSignal?AbortSignal.any([signal,control.closeSignal]):signal;
+        if (!control?.recover) throw Error('缺少 Go 浏览器恢复控制器');
+        const decision=await abortable(()=>control.recover({kind:'entry',reason:'入口加载失败 · '+error.message.split('\n')[0],generation,phase:row.phase,engine,closed:!!manual?.isClosed?.()},recoverySignal),recoverySignal);
+        if (decision.closed || manual?.isClosed?.()) throw control.closeSignal?.reason || Error('浏览器会话已关闭');
+        if (!decision.retry) throw Object.assign(Error(decision.message||error.message),{code:decision.code||'ENGINE_RESTART'});
+      };
     if (manual?.install) await wait(() => manual.install(ctx, page, signal));
     ctx.on("weberror", (e) =>
       emit({ kind: "warning", message: "页面脚本 · " + e.error().message }),
@@ -197,7 +198,7 @@ async function runAttempt(row, cfg, cache, signal, emit, library, shot, onPrevie
         const req = route.request();
         if (req.method() === "GET" && reusable(req)) {
           const url = req.url(), headers = await req.allHeaders();
-          const cached = !(await cache.bypassReason(url, headers, engine)) && await cache.get(await cache.key(url));
+          const cached = await cache.lookup(url, headers, engine);
           if (cached) {
             hits.add(req);
             await route.fulfill(cached);
@@ -264,17 +265,9 @@ async function runAttempt(row, cfg, cache, signal, emit, library, shot, onPrevie
       track(
         (async () => {
           const requestHeaders = await req.allHeaders();
-          const bypass = await cache.bypassReason(url, requestHeaders, engine);
-          if (bypass) return decision("跳过缓存 · " + bypass);
           const headers = await r.allHeaders();
-          const key = await cache.key(url);
-          const ttl = await cache.policy(headers, url);
-          if (!ttl) {
-            const reason = await cache.responseRestricted(headers)
-              ? "响应限制缓存" : "缺少有效期或已过期";
-            return decision("跳过缓存 · " + reason);
-          }
-          const limit = cache.limit ? await cache.limit() : cache.cap;
+          const {key,ttl,cap:limit,reason}=await cache.storePolicy(url,requestHeaders,engine,headers);
+          if (reason) return decision('跳过缓存 · '+reason);
           let size = Number(headers["content-length"]);
           if (!Number.isFinite(size)) {
             if (await r.finished()) return decision("跳过缓存 · 下载未完成");

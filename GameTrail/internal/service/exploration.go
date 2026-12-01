@@ -605,6 +605,7 @@ func (s *Service) executeExploration(ctx context.Context, run int, start M, libr
 	start = clone(start)
 	start["session"] = true
 	start["library"] = []any{}
+	initialLibrary := append([]any{}, library...)
 	done := make(chan error, 1)
 	x := &exploration{ctx: ctx, cfg: obj(start["cfg"]), phase: str(obj(start["row"])["phase"]), emit: emit, library: append([]any{}, library...), rejectedIcons: map[string][]M{}, unresponsive: map[string]map[string]M{}}
 	ready := func(d *driver) {
@@ -612,6 +613,10 @@ func (s *Service) executeExploration(ctx context.Context, run int, start M, libr
 			x.d = d
 			e := x.run()
 			for explorationRestart(e) && ctx.Err() == nil {
+				if x.phase == "discover" {
+					x.library = append([]any{}, initialLibrary...)
+					x.pathIndex = 0
+				}
 				x.previous = nil
 				x.rejectedIcons = map[string][]M{}
 				x.unresponsive = map[string]map[string]M{}

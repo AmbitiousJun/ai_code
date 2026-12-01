@@ -1,15 +1,17 @@
 // Persistent page-level primitives for the Go browser state machine.
 const {runOne} = require('./runner');
-const {replay, routeOf, watchFrames, rememberCanvas, clickPoint} = require('./manual');
+const {routeOf, resolveFrame, watchFrames, rememberCanvas, clickPoint, pixelFailure} = require('./manual');
 const {installManualActions} = require('./manual-actions');
-const {locatePixels} = require('./pixel-button');
+const {locatePixels,scanPixels,gameArea} = require('./pixel-button');
 const {captureMatchFrame} = require('./preview');
 const {abortable} = require('./browser-lifecycle');
 class BrowserSession {
-  constructor(row, cfg, cache, emit, shot, preview) {
-    Object.assign(this,{row,cfg,cache,emit,shot,preview});
+  constructor(row, cfg, cache, emit, shot, preview, control) {
+    Object.assign(this,{row,cfg,cache,emit,shot,preview,control});
     this.controller = new AbortController();
     this.closeController = new AbortController();
+    this.initialCloseController = new AbortController();
+    this.control={...control,closeSignal:this.closeController.signal};
     this.recording = false;
     this.generation = 0; this.reopenWaiters = [];
     this.closed = false; this.ended = false;
@@ -62,6 +64,7 @@ class BrowserSession {
         }
         this.generation++;
         this.state = {page,observed,signal,row:this.row,cfg:this.cfg,
+          generation:this.generation, control:this.control,
           emit:event => { if (!signal.aborted && this.page === page && !this.closed) this.emit(event); }};
         for (const waiter of this.reopenWaiters.splice(0)) waiter.resolve();
         const stopFrames = watchFrames(page,this.row.vars.lang,url => {
@@ -76,12 +79,13 @@ class BrowserSession {
         finally {
           signal.removeEventListener('abort',release);
           stopFrames();
+          this.state?.replay?.stop();
           if (this.release === release) this.release=null;
         }
       }
     };
-    const runSignal=AbortSignal.any([this.controller.signal,this.closeController.signal]);
-    this.running = runOne(this.row,this.cfg,this.cache,runSignal,this.emit,[],this.shot,this.preview,hooks).catch(error => {
+    const runSignal=AbortSignal.any([this.controller.signal,this.initialCloseController.signal]);
+    this.running = runOne(this.row,this.cfg,this.cache,runSignal,this.emit,[],this.shot,this.preview,hooks,this.control).catch(error => {
       if (this.closed && error === this.closeController.signal.reason && !this.controller.signal.aborted)
         return {clicks:0,frames:0,uniqueGET:0};
       throw error;
@@ -103,21 +107,25 @@ class BrowserSession {
   async call(method,args={}) {
     if (method === 'close') {
       this.closed=true; this.recording=false;
-      if (this.release && !this.signal.aborted) this.release();
-      else this.closeController.abort(Error('浏览器会话已关闭'));
+      this.closeController.abort(Error('浏览器会话已关闭'));
+      if (!this.state) this.initialCloseController.abort(this.closeController.signal.reason);
+      this.release?.();
       this.rejectWaiters(Error('浏览器会话已关闭'));
       return {};
     }
-    while (true) {
-      if (this.closed || this.ended) throw this.failure || Error('浏览器会话已关闭');
-      const generation=this.generation, state=this.state;
-      if (!state) throw Error('浏览器会话尚未打开');
-      try { return await abortable(() => this.callCurrent(method,args,state),state.signal); }
-      catch (error) {
-        if (!state.signal.aborted || this.controller.signal.aborted || this.closed || this.ended) throw error;
-        await this.waitForReopen(generation);
-        if (method !== 'replay') throw Error('ENGINE_RESTART: 浏览器已重建');
-      }
+    if (this.closed || this.ended) throw this.failure || Error('浏览器会话已关闭');
+    const generation=this.generation, state=this.state;
+    if (!state) throw Error('浏览器会话尚未打开');
+    const restarted=()=>Error('ENGINE_RESTART: 浏览器已重建');
+    if (args.generation != null && args.generation !== generation) throw restarted();
+    try {
+      const result=await abortable(() => this.callCurrent(method,args,state),state.signal);
+      if (state !== this.state || state.signal.aborted) throw restarted();
+      return method.startsWith('replay-') ? {...result,generation} : result;
+    } catch (error) {
+      if (!state.signal.aborted || this.controller.signal.aborted || this.closed || this.ended) throw error;
+      await this.waitForReopen(generation);
+      throw restarted();
     }
   }
   async callCurrent(method,args,state) {
@@ -126,9 +134,7 @@ class BrowserSession {
     if (method === 'record-start') {this.recording=true;this.paused=false;return {};}
     if (method === 'record-stop') {this.recording=false;return {};}
     if (method === 'record-pause') {this.paused=!!args.paused;return {};}
-    if (method === 'replay') {
-      await replay(page,args.path,signal,emit,observed,this.row.vars.lang,this.cfg,this.shot); return {};
-    }
+    if (method.startsWith('replay-')) return this.replayPrimitive(method,args,state);
     if (method === 'freeze') return {bytes:(await captureMatchFrame(page,3000)).toString('base64')};
     if (method === 'input') {
       const size=page.viewportSize();
@@ -157,6 +163,55 @@ class BrowserSession {
       return require('./exploration-operations').call(state,method,args);
     }
     throw Error('未知浏览器原语 '+method);
+  }
+  async replayPrimitive(method,args,s) {
+    const {page,observed,signal}=s;
+    if (method === 'replay-begin') {
+      s.replay?.stop();
+      const replay=s.replay={seen:new Set()};
+      replay.stop=watchFrames(page,this.row.vars.lang,url=>replay.seen.add(url));
+      return {};
+    }
+    const replay=s.replay;
+    if (method === 'replay-end') {replay?.stop();delete s.replay;return {};}
+    if (!replay) throw Error('回放尚未开始');
+    if (method === 'replay-state') return {now:Date.now(),active:observed.active.size,lastGET:observed.lastGET,frames:[...replay.seen]};
+    if (method === 'replay-prepare') {observed.paths.clear();delete replay.scan;return {};}
+    if (method === 'replay-diagnostic') {
+      pixelFailure(args.message,replay.scan,args.template,this.shot,s.emit);return {};
+    }
+    if (method === 'replay-scan') {
+      const game=args.template.game,frame=game&&resolveFrame(page,game.route,this.row.vars.lang);
+      const box=frame&&await gameArea(frame.locator('canvas').nth(game.index)).catch(()=>null);
+      const scale=box?[box.width/game.width,box.height/game.height]:[];
+      const scanSignal=AbortSignal.any([signal,AbortSignal.timeout(Math.max(1,Math.ceil(args.remaining)))]);
+      const scan=await scanPixels(page,args.template,args.minimum,args.timeout,scale,scanSignal)
+        .catch(error=>{if(error.name!=='TimeoutError')throw error;});
+      signal.throwIfAborted();
+      if (scan) replay.scan=scan;
+      return scan?{hits:scan.hits,best:scan.best,interrupted:scan.interrupted}:{};
+    }
+    if (method === 'replay-click') {
+      const game=args.template.game,frame=game&&resolveFrame(page,game.route,this.row.vars.lang);
+      const watch=observed.hasTouch&&frame&&await frame.evaluate(index=>window.__gtManual?.watchPixelTouch(index),game.index).catch(()=>false);
+      let receipt;
+      try {await clickPoint(page,args.point,observed.hasTouch);}
+      finally {if(watch)receipt=await frame.evaluate(()=>window.__gtManual?.finishPixelTouch()).catch(()=>null);}
+      return {maskOnly:!!receipt?.maskOnly,summary:receipt?.summary,hasTouch:observed.hasTouch};
+    }
+    if (method === 'replay-invoke') {
+      const step=args.step,frame=resolveFrame(page,step.route||[],this.row.vars.lang);
+      if (!frame) return {ok:false};
+      const result=await frame.evaluate(step=>window.__gtManual?.invoke(step,true),step);
+      if (!result || step.kind!=='CocosTouch') return {ok:!!result};
+      const canvas=frame.locator('canvas').nth(result.index),options={position:{x:result.x,y:result.y},timeout:args.timeout};
+      let timedOut=false,receipt;
+      try {if(observed.hasTouch)await canvas.tap(options);else await canvas.click(options);}
+      catch(error){if(error.name!=='TimeoutError')throw error;timedOut=true;}
+      finally{receipt=await frame.evaluate(()=>window.__gtManual?.finishTouchReplay()).catch(()=>null);}
+      return {touch:true,timedOut,receipt};
+    }
+    throw Error('未知回放原语 '+method);
   }
   cancel() {
     this.controller.abort(); this.release?.();

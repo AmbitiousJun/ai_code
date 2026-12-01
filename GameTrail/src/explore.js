@@ -190,8 +190,7 @@ async function loadEntry(page, observed, seconds, signal) {
     } catch (error) {
       signal.throwIfAborted();
       if (!observed.entryRetry || page.isClosed()) throw error;
-      observed.entryRetry(error);
-      await require("node:timers/promises").setTimeout(3000, undefined, {signal});
+      await observed.entryRetry(error);
     }
   }
 }

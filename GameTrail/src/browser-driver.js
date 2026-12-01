@@ -1,12 +1,23 @@
 const readline = require("node:readline");
 const {runOne} = require("./runner");
 const {cachedPreview} = require("./preview");
-const send = message => process.stdout.write(JSON.stringify(message) + "\n");
 const controller = new AbortController(), pending = new Map();
+const output=require('./driver-output').createOutput(process.stdout,{onError:error=>{controller.abort(error);session?.cancel();process.exitCode=1;}});
+const send=message=>output.send(message);
 let serial = 0, started = false, preview, session;
 function rpc(method, ...args) {
   const id = ++serial;
-  return new Promise((resolve, reject) => { pending.set(id, {resolve,reject}); send({type:"rpc",id,method,args}); });
+  return new Promise((resolve, reject) => { pending.set(id, {resolve,reject}); send({type:"rpc",id,method,args}).catch(error=>{pending.delete(id);reject(error);}); });
+}
+function recovery(info,signal){
+  signal.throwIfAborted();const id=++serial;
+  return new Promise((resolve,reject)=>{
+    const finish=(done,value)=>{signal.removeEventListener('abort',aborted);pending.delete(id);done(value);};
+    const aborted=()=>finish(reject,signal.reason);
+    signal.addEventListener('abort',aborted,{once:true});
+    pending.set(id,{resolve:value=>finish(resolve,value),reject:error=>finish(reject,error)});
+    send({type:'rpc',id,method:'recovery',args:[info]}).catch(error=>finish(reject,error));
+  });
 }
 async function command(method, data = {}) {
   if (method === "stop" || method === "cancel") { controller.abort(); session?.cancel(); return {ok:true}; }
@@ -31,6 +42,8 @@ async function start(m) {
     cap: stats.cap, limit: async () => (await rpc("stats")).cap,
     bypassReason: (...args) => rpc("bypassReason", ...args), key: (...args) => rpc("key", ...args),
     policy: (...args) => rpc("policy", ...args), responseRestricted: (...args) => rpc("responseRestricted", ...args),
+    storePolicy:(...args)=>rpc('storePolicy',...args),
+    lookup:async(...args)=>readItem(await rpc('lookup',...args)),
     get: async key => {
       const item = await rpc("get",key);
       if (!item) return item;
@@ -46,9 +59,10 @@ async function start(m) {
       finally { await require("node:fs/promises").unlink(file).catch(()=>{}); }
     }
   };
+  const control={...m.control,recover:recovery};
   if (m.session) {
     const {BrowserSession} = require("./browser-session");
-    session = new BrowserSession(m.row,m.cfg,cache,event => send({type:"event",event}),m.shot,bindPreview);
+    session = new BrowserSession(m.row,m.cfg,cache,event => send({type:"event",event}),m.shot,bindPreview,control);
     await session.open();
     send({type:"ready"});
     const result = await session.running;
@@ -57,7 +71,7 @@ async function start(m) {
   if (m.cfg.explore && m.row.phase !== "load") throw Error("探索任务必须使用浏览器会话");
   const emit = event => send({type:"event",event});
   const onPreview = bindPreview;
-  const result = await runOne(m.row,m.cfg,cache,controller.signal,emit,library,m.shot,onPreview);
+  const result = await runOne(m.row,m.cfg,cache,controller.signal,emit,library,m.shot,onPreview,undefined,control);
   return {type:"result",result,library};
 }
 const lines = readline.createInterface({input:process.stdin, crlfDelay:Infinity});
@@ -66,9 +80,15 @@ lines.on("line", line => {
   if (m.type === "rpcResult") { const p=pending.get(m.id); if (p) { pending.delete(m.id); m.error ? p.reject(Error(m.error)) : p.resolve(m.result); } return; }
   if (m.type === "start" && !started) {
     started = true;
-    start(m).catch(error => ({type:"result",error:error.message,code:error.code})).then(result => {
-      process.stdout.write(JSON.stringify(result) + "\n", () => process.exit(0));
+    start(m).catch(error => ({type:"result",error:error.message,code:error.code})).then(async result => {
+      try{await send(result);process.exit(0);}catch(error){process.stderr.write(error.message+'\n');process.exit(1);}
     });
   } else if (m.type === "command") command(m.method,m.args).then(result=>send({type:"commandResult",id:m.id,result}),error=>send({type:"commandResult",id:m.id,error:error.message}));
 });
 lines.on("close", () => { controller.abort(); session?.cancel(); });
+async function readItem(item){
+  if(!item)return item;
+  if(!item.bodyFile)return {...item,body:Buffer.from(item.body,'base64')};
+  try{return {...item,body:await require('node:fs/promises').readFile(item.bodyFile)};}
+  finally{await require('node:fs/promises').unlink(item.bodyFile).catch(()=>{});}
+}
