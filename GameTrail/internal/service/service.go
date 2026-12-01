@@ -33,13 +33,18 @@ type Service struct {
 	OnQuit                                func()
 	closed                                bool
 	manual                                *manualRecord
+	webkitMu, webkitCloseMu               sync.Mutex
+	webkitHost                            *webkitHost
+	webkitGeneration                      uint64
+	webkitClosing, webkitClosed           bool
+	webkitHostPath                        string // private fake-host override for tests
 }
 
 func New(root string) (*Service, error) {
 	if e := os.MkdirAll(filepath.Join(root, "reports"), 0700); e != nil {
 		return nil, e
 	}
-	s := &Service{root: root, theme: "light", NodePath: "node", DriverPath: filepath.Join("src", "browser-driver.js"), UIPath: "ui", Version: "0.6.17", drivers: map[int]*driver{}, frames: map[int]M{}}
+	s := &Service{root: root, theme: "light", NodePath: "node", DriverPath: filepath.Join("src", "browser-driver.js"), UIPath: "ui", Version: "0.6.18", drivers: map[int]*driver{}, frames: map[int]M{}}
 	var e error
 	s.lock, e = openDB(filepath.Join(root, "instance.sqlite"))
 	if e != nil {
@@ -90,7 +95,11 @@ func (s *Service) Close() {
 		s.cancel()
 	}
 	s.mu.Unlock()
+	s.webkitMu.Lock()
+	s.webkitClosed = true
+	s.webkitMu.Unlock()
 	s.wg.Wait()
+	_ = s.closeWebKitHost(true)
 	if s.cache != nil {
 		s.cache.db.Close()
 	}

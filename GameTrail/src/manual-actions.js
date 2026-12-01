@@ -246,6 +246,23 @@ function installManualActions() {
       return receipt;
     };
   }
+  // Pure geometry query; never dispatch an event or invoke a binding.
+  function pixelTarget(step) {
+    if (step?.kind !== "CocosTouch" || !step.pixels || !Array.isArray(step.path) || !step.path.length) return;
+    let node = scene();
+    for (const part of step.path) {
+      const matches = node?.children?.filter(c => c.name === part);
+      if (matches?.length !== 1) return;
+      node = matches[0];
+    }
+    const canvas = canvasForGame(), box = targetBox(node,canvas);
+    if (!box || !Object.values(box).every(Number.isFinite)) return;
+    const x = Math.max(0,box.x), y = Math.max(0,box.y);
+    const width = Math.min(1,box.x+box.width)-x, height = Math.min(1,box.y+box.height)-y;
+    const index = Array.from(document.querySelectorAll("canvas")).indexOf(canvas);
+    if (index < 0 || !(width > 0 && height > 0)) return;
+    return {index,x,y,width,height};
+  }
   function invoke(step, observeTouch = false) {
     if (step.kind === "DOMAction") {
       const matches = document.querySelectorAll(step.selector);
@@ -330,7 +347,7 @@ function installManualActions() {
     return true;
   }
   Object.defineProperty(window, "__gtManual", { value: {
-    invoke, watchPixelTouch, finishPixelTouch:() => finishPixelTouch?.(),
+    invoke, pixelTarget, watchPixelTouch, finishPixelTouch:() => finishPixelTouch?.(),
     finishTouchReplay:() => finishTouchReplay?.()
   } });
 }

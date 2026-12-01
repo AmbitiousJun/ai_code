@@ -9,16 +9,17 @@ function rpc(method, ...args) {
   const id = ++serial;
   return new Promise((resolve, reject) => { pending.set(id, {resolve,reject}); send({type:"rpc",id,method,args}).catch(error=>{pending.delete(id);reject(error);}); });
 }
-function recovery(info,signal){
+function controlledRpc(method,args,signal){
   signal.throwIfAborted();const id=++serial;
   return new Promise((resolve,reject)=>{
     const finish=(done,value)=>{signal.removeEventListener('abort',aborted);pending.delete(id);done(value);};
     const aborted=()=>finish(reject,signal.reason);
     signal.addEventListener('abort',aborted,{once:true});
     pending.set(id,{resolve:value=>finish(resolve,value),reject:error=>finish(reject,error)});
-    send({type:'rpc',id,method:'recovery',args:[info]}).catch(error=>finish(reject,error));
+    send({type:'rpc',id,method,args}).catch(error=>finish(reject,error));
   });
 }
+const recovery=(info,signal)=>controlledRpc('recovery',[info],signal);
 async function command(method, data = {}) {
   if (method === "stop" || method === "cancel") { controller.abort(); session?.cancel(); return {ok:true}; }
   if (session && method !== "preview") return session.call(method,data);
@@ -59,7 +60,7 @@ async function start(m) {
       finally { await require("node:fs/promises").unlink(file).catch(()=>{}); }
     }
   };
-  const control={...m.control,recover:recovery};
+  const control={...m.control,recover:recovery,acquireBrowser:signal=>controlledRpc('browserEndpoint',[],signal)};
   if (m.session) {
     const {BrowserSession} = require("./browser-session");
     session = new BrowserSession(m.row,m.cfg,cache,event => send({type:"event",event}),m.shot,bindPreview,control);

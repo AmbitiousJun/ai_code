@@ -63,7 +63,8 @@ function muteWebKit() {
   }
 }
 const {capturingMatchFrame} = require("./preview");
-const {abortable, closeBrowser} = require("./browser-lifecycle");
+const {abortable, closeBrowser, closeBorrowedBrowser} = require("./browser-lifecycle");
+const {installWebGLHealth,probeWebGLHealth}=require("./webgl-health");
 async function runOne(row, cfg, cache, signal, emit, library, shot, onPreviewReady, manual, control) {
   const progress = {path:0};
   const initialPaths = library.length;
@@ -92,6 +93,7 @@ async function runOne(row, cfg, cache, signal, emit, library, shot, onPreviewRea
 }
 async function runAttempt(row, cfg, cache, signal, emit, library, shot, onPreviewReady, manual, recovery, progress, control, generation) {
   const { device: d } = row;
+  const observeGPU=process.platform==='win32' && d.engine==='webkit';
   const opts = { headless: true };
   if (d.engine === "chromium") {
     opts.args = ["--mute-audio"];
@@ -99,10 +101,12 @@ async function runAttempt(row, cfg, cache, signal, emit, library, shot, onPrevie
   }
   const browserType = process.platform === "win32" && d.engine === "webkit"
     ? require("webkit-win").webkit : pw[d.engine];
-  const server = await browserType.launchServer({...opts, host:"127.0.0.1", timeout:30000});
+  const borrowed=process.platform==='win32' && d.engine==='webkit' && control?.sharedWebKit;
+  let server;
+  if (!borrowed) server=await browserType.launchServer({...opts, host:"127.0.0.1", timeout:30000});
   let browser, monitor, closing = false;
   let killed;
-  const stop = () => killed ??= Promise.resolve().then(() => server.kill()).catch(() => {});
+  const stop = () => killed ??= Promise.resolve().then(() => borrowed ? closeBorrowedBrowser(browser,ctx) : server.kill()).catch(() => {});
   const wait = work => abortable(work, signal);
   const publish = emit;
   emit = event => { if (!closing && !signal.aborted) publish(event); };
@@ -114,22 +118,38 @@ async function runAttempt(row, cfg, cache, signal, emit, library, shot, onPrevie
     const recover = message => {
       if (!closing && !signal.aborted) recovery.abort(Object.assign(Error(message), {code:"ENGINE_RESTART"}));
     };
-    server.once("close", () => recover("浏览器进程已退出"));
+    server?.once("close", () => recover("浏览器进程已退出"));
     if (!control?.probeMs || !control?.stallMs) throw Error("缺少 Go 浏览器观测参数");
-    monitor = setInterval(async () => {
-      if (Date.now() - lastReply >= control.stallMs) return recover("浏览器连续 "+(control.stallMs/1000)+" 秒无响应");
-      if (probing || !page || closing) return;
-      probing = true;
-      try {
-        await Promise.all(ctx.pages().flatMap(p => p.frames().map(f => f.evaluate(() => 1))));
-        lastReply = Date.now();
-      } catch { /* Navigation can replace a frame while probing. */ }
-      finally { probing = false; }
-    }, control.probeMs);
-    browser = await wait(() => browserType.connect(server.wsEndpoint(), {timeout:30000}));
+    let endpoint;
+    try {
+      endpoint=borrowed ? (await control.acquireBrowser(signal)).endpoint : server.wsEndpoint();
+      signal.throwIfAborted();
+      lastReply=Date.now();
+      monitor = setInterval(async () => {
+        if (Date.now() - lastReply >= control.stallMs) return recover("浏览器连续 "+(control.stallMs/1000)+" 秒无响应");
+        if (probing || !page || closing) return;
+        probing = true;
+        try {
+          const healthy=await Promise.all(ctx.pages().flatMap(p => p.frames().map(f => f.evaluate(observeGPU?probeWebGLHealth:()=>true))));
+          if (observeGPU && healthy.some(value=>value===false)) return recover("游戏 WebGL 图形上下文丢失或初始化已损坏");
+          lastReply = Date.now();
+        } catch { /* Navigation can replace a frame while probing. */ }
+        finally { probing = false; }
+      }, control.probeMs);
+
+      browser = await wait(async()=>{
+        const connected=await browserType.connect(endpoint,{timeout:30000});
+        if(signal.aborted){await closeBorrowedBrowser(connected);signal.throwIfAborted();}
+        return connected;
+      });
+    } catch(error) {
+      signal.throwIfAborted();
+      if(borrowed) recover('共享浏览器连接暂不可用');
+      throw error;
+    }
     browser.once("disconnected", () => recover("浏览器连接已断开"));
     signal.throwIfAborted();
-    if (process.platform === "win32" && d.engine === "webkit") {
+    if (!borrowed && process.platform === "win32" && d.engine === "webkit") {
       const executable = path.resolve(__dirname, "../native/windows-webkit/audio-mute.exe");
       audioGuard = require("node:child_process").spawn(executable,
         [String(process.pid), path.dirname(browserType.executablePath())],
@@ -147,6 +167,7 @@ async function runAttempt(row, cfg, cache, signal, emit, library, shot, onPrevie
       locale,
       serviceWorkers: "block",
     }));
+    if (observeGPU) await wait(() => ctx.addInitScript(installWebGLHealth));
     if (engine === "webkit") await wait(() => ctx.addInitScript(muteWebKit));
     const observed = { quietMs: (cfg.quietSeconds ?? 1) * 1000, hasTouch: !!d.hasTouch, active: new Set(), paths: new Set(), lastGET: 0, frames: 0, entry: row.url },
       seen = new Set(),
@@ -323,7 +344,8 @@ async function runAttempt(row, cfg, cache, signal, emit, library, shot, onPrevie
     closing = true;
     clearInterval(monitor);
     try {
-      await closeBrowser(server, browser, ctx, stop, signal.aborted);
+      if (borrowed) await closeBorrowedBrowser(browser,ctx);
+      else await closeBrowser(server, browser, ctx, stop, signal.aborted);
     } finally {
       signal.removeEventListener("abort", stop);
       audioGuard?.kill();
