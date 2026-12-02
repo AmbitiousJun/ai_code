@@ -84,7 +84,7 @@ lines.on("line", line => {
     start(m).catch(error => ({type:"result",error:error.message,code:error.code})).then(async result => {
       try{await send(result);process.exit(0);}catch(error){process.stderr.write(error.message+'\n');process.exit(1);}
     });
-  } else if (m.type === "command") command(m.method,m.args).then(result=>send({type:"commandResult",id:m.id,result}),error=>send({type:"commandResult",id:m.id,error:error.message}));
+  } else if (m.type === "command") command(m.method,m.args).then(result=>send({type:"commandResult",id:m.id,result}),error=>send({type:"commandResult",id:m.id,error:error.message,code:error.code}));
 });
 lines.on("close", () => { controller.abort(); session?.cancel(); });
 async function readItem(item){

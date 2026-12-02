@@ -124,6 +124,7 @@ test('受控站点录入、保存路径与报告', {timeout:120000}, async t => 
   await page.waitForFunction(()=>document.querySelector('#status').textContent==='已完成',{timeout:45000});
   await page.locator('nav button[data-view="replays"]').click();
   await page.getByRole('button',{name:'全量重跑'}).first().click();
+  await page.locator('#rerunDialog').waitFor({state:'visible'});
   assert.equal(await page.locator('#rerunDialog').isVisible(),true);
   await page.locator('#rerunCancel').click();
   await page.locator('nav button[data-view="reports"]').click();

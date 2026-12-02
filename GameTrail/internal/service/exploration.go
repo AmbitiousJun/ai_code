@@ -321,12 +321,33 @@ func (x *exploration) record(steps []M) {
 	if len(steps) == 0 {
 		return
 	}
+	if x.addPath(steps) {
+		x.event("action", "记录路径 · "+explorationNames(steps))
+	}
+}
+
+// A queued discovery starts from the entry again while retaining paths already
+// verified before the timeout. Runtime candidate IDs do not identify a path.
+func (x *exploration) addPath(steps []M) bool {
+	key := func(steps []M) string {
+		values := []any{}
+		for _, step := range steps {
+			values = append(values, explorationStep(step))
+		}
+		return encode(values)
+	}
+	want := key(steps)
+	for _, path := range x.library {
+		if key(explorationSteps(obj(path)["steps"])) == want {
+			return false
+		}
+	}
 	values := []any{}
 	for _, s := range steps {
 		values = append(values, explorationStep(s))
 	}
 	x.library = append(x.library, M{"steps": values})
-	x.event("action", "记录路径 · "+explorationNames(steps))
+	return true
 }
 func (x *exploration) visit(prefix, visible []M) error {
 	if len(prefix) == int(num(x.cfg["actions"])) || len(visible) == 0 {
@@ -408,7 +429,7 @@ func (x *exploration) visit(prefix, visible []M) error {
 		}
 		proceed, e := attempt()
 		if e != nil {
-			if explorationRestart(e) {
+			if explorationRestart(e) || pageWaitTimeout(e) {
 				return e
 			}
 			if x.ctx.Err() != nil {
@@ -531,7 +552,7 @@ func (x *exploration) source() error {
 					return e
 				}
 				if !replay {
-					x.library = append(x.library, M{"steps": []any{explorationStep(step)}})
+					x.addPath([]M{step})
 				}
 				x.emit(M{"kind": "action", "url": url, "message": "已观察到子页面导航 · " + str(step["name"])})
 			} else {
@@ -544,7 +565,7 @@ func (x *exploration) source() error {
 			return nil
 		}
 		if e = attempt(); e != nil {
-			if explorationRestart(e) {
+			if explorationRestart(e) || pageWaitTimeout(e) {
 				return e
 			}
 			if x.ctx.Err() != nil {
@@ -579,7 +600,7 @@ func (x *exploration) run() error {
 				e = x.apply(steps)
 			}
 			if e != nil {
-				if explorationRestart(e) {
+				if explorationRestart(e) || pageWaitTimeout(e) {
 					return e
 				}
 				if x.ctx.Err() != nil {
@@ -606,9 +627,13 @@ func (s *Service) executeExploration(ctx context.Context, run int, start M, libr
 	start["session"] = true
 	start["library"] = []any{}
 	initialLibrary := append([]any{}, library...)
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	done := make(chan error, 1)
+	started := false
 	x := &exploration{ctx: ctx, cfg: obj(start["cfg"]), phase: str(obj(start["row"])["phase"]), emit: emit, library: append([]any{}, library...), rejectedIcons: map[string][]M{}, unresponsive: map[string]map[string]M{}}
 	ready := func(d *driver) {
+		started = true
 		go func() {
 			x.d = d
 			e := x.run()
@@ -632,10 +657,14 @@ func (s *Service) executeExploration(ctx context.Context, run int, start M, libr
 	}
 	result, _, err := s.executeDriver(ctx, run, start, emit, checkpoint, ready)
 	if err != nil {
-		return result, nil, err
+		cancel()
+		if started {
+			<-done
+		}
+		return result, x.library, err
 	}
 	if err = <-done; err != nil {
-		return result, nil, err
+		return result, x.library, err
 	}
 	if result == nil {
 		result = M{}

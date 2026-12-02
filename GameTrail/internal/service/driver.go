@@ -58,6 +58,11 @@ type driverError struct{ code, message string }
 
 func (e *driverError) Error() string { return e.message }
 
+func pageWaitTimeout(err error) bool {
+	var failure *driverError
+	return errors.As(err, &failure) && failure.code == "PAGE_WAIT_TIMEOUT"
+}
+
 type driver struct {
 	processID      int
 	mu             sync.Mutex
@@ -246,7 +251,7 @@ func (d *driver) command(ctx context.Context, method string, args M) (any, error
 	}
 	response := func(v M) (any, error) {
 		if str(v["error"]) != "" {
-			return nil, errors.New(str(v["error"]))
+			return nil, &driverError{code: str(v["code"]), message: str(v["error"])}
 		}
 		return v["result"], nil
 	}

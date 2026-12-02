@@ -98,7 +98,6 @@ func (s *Service) start(cfg M, saved *replayTask, full bool, rerecord []any) (st
 		for _, r := range planned {
 			if r["phase"] == "record" && str(r["primary"]) != "" && selected[str(r["group"])] {
 				recordings = append(recordings, r)
-				groups[str(r["group"])] = []any{}
 			}
 		}
 		if len(recordings) != len(selected) {
@@ -240,8 +239,17 @@ func (s *Service) runJob(ctx context.Context, cancel context.CancelFunc, job, cf
 		}
 	}
 	var groupMu sync.Mutex
+	type environmentAttempt struct {
+		attempts, issues, nextPath int
+		pathKnown                  bool
+		summary                    M
+	}
+	states := make([]environmentAttempt, len(rows))
+	rerecordFailed := false
 	execute := func(index int) error {
 		row := rows[index]
+		state := &states[index]
+		state.attempts++
 		run := index + 1
 		g := str(row["group"])
 		groupMu.Lock()
@@ -249,6 +257,9 @@ func (s *Service) runJob(ctx context.Context, cancel context.CancelFunc, job, cf
 		if library == nil {
 			library = []any{}
 			groups[g] = library
+		}
+		if saved != nil && index < len(recordings) && state.attempts == 1 {
+			library = []any{}
 		}
 		groupMu.Unlock()
 		phase := map[string]string{"record": "手动录入", "discover": "发现路径", "replay": "重放路径", "load": "加载资源"}[str(row["phase"])]
@@ -264,8 +275,13 @@ func (s *Service) runJob(ctx context.Context, cancel context.CancelFunc, job, cf
 		}
 		title := groupLabel + " · " + phase + " · " + label
 		paths := M{"groupLabel": groupLabel, "phaseLabel": phase, "count": len(library)}
-		summary := M{"run": run, "label": label, "url": row["url"], "device": obj(row["device"])["id"], "vars": row["vars"], "group": g, "phase": phase}
-		issues := 0
+		if state.summary == nil {
+			state.summary = M{"run": run, "label": label, "url": row["url"], "device": obj(row["device"])["id"], "vars": row["vars"], "group": g, "phase": phase}
+		}
+		summary := state.summary
+		summary["attempts"] = state.attempts
+		summary["retries"] = state.attempts - 1
+		issues := state.issues
 		var emitMu sync.Mutex
 		emit := func(ev M) {
 			emitMu.Lock()
@@ -276,7 +292,7 @@ func (s *Service) runJob(ctx context.Context, cancel context.CancelFunc, job, cf
 			}
 			ev = copyEvent
 			ev["run"] = run
-			if ev["kind"] == "warning" || ev["kind"] == "failed" || num(ev["status"]) >= 400 {
+			if ev["kind"] == "warning" && ev["code"] != "PAGE_WAIT_TIMEOUT" || ev["kind"] == "failed" || num(ev["status"]) >= 400 {
 				issues++
 			}
 			if ev["diagnostic"] != nil {
@@ -288,6 +304,15 @@ func (s *Service) runJob(ctx context.Context, cancel context.CancelFunc, job, cf
 		active[run] = M{"run": run, "title": title, "paths": paths}
 		syncActive()
 		s.mu.Unlock()
+		defer func() {
+			s.mu.Lock()
+			delete(active, run)
+			syncActive()
+			s.mu.Unlock()
+		}()
+		if state.attempts > 1 {
+			emit(M{"kind": "action", "code": "PAGE_WAIT_TIMEOUT", "retry": state.attempts - 1, "message": fmt.Sprintf("开始队尾重试 %d/3 · %s", state.attempts-1, title)})
+		}
 		emit(M{"kind": "run", "message": title})
 		isReplay := cfg["explore"] == true && cfg["exploreMode"] == "manual" && row["phase"] == "replay"
 		pathIndex := 0
@@ -317,6 +342,9 @@ func (s *Service) runJob(ctx context.Context, cancel context.CancelFunc, job, cf
 				}
 			}
 		}
+		if state.pathKnown {
+			pathIndex = state.nextPath
+		}
 		checkpoint := func(next int) error {
 			if !isReplay {
 				return nil
@@ -327,6 +355,7 @@ func (s *Service) runJob(ctx context.Context, cancel context.CancelFunc, job, cf
 			if e := s.checkpoint(id, replayIndex, next); e != nil {
 				return e
 			}
+			state.nextPath, state.pathKnown = next, true
 			s.mu.Lock()
 			s.revision++
 			s.mu.Unlock()
@@ -348,10 +377,37 @@ func (s *Service) runJob(ctx context.Context, cancel context.CancelFunc, job, cf
 		} else {
 			result, updated, err = s.executeDriver(ctx, run, start, emit, checkpoint)
 		}
-		if err == nil {
-			for k, v := range result {
+		for k, v := range result {
+			if isReplay && (k == "replayedPaths" || k == "frames" || k == "clicks") {
+				summary[k] = num(summary[k]) + num(v)
+			} else {
 				summary[k] = v
 			}
+		}
+		if pageWaitTimeout(err) && ctx.Err() == nil {
+			if (row["phase"] == "record" || row["phase"] == "discover") && updated != nil {
+				groupMu.Lock()
+				groups[g] = updated
+				groupMu.Unlock()
+			}
+			summary["timeouts"] = num(summary["timeouts"]) + 1
+			if state.attempts <= 3 {
+				emit(M{"kind": "warning", "code": "PAGE_WAIT_TIMEOUT", "retry": state.attempts, "message": fmt.Sprintf("页面等待超时，已排到队尾等待重试 %d/3 · %s", state.attempts, title)})
+				state.issues = issues
+				return err
+			}
+			summary["code"] = "PAGE_WAIT_TIMEOUT"
+			emit(M{"kind": "failed", "code": "PAGE_WAIT_TIMEOUT", "message": "页面等待超时，3 次队尾重试已耗尽，环境失败 · " + title})
+			if isReplay {
+				if checkpointErr := checkpoint(-1); checkpointErr != nil {
+					return checkpointErr
+				}
+			}
+			if saved != nil && row["phase"] == "record" {
+				rerecordFailed = true
+			}
+		}
+		if err == nil {
 			summary["status"] = "完成"
 			if row["phase"] == "record" || row["phase"] == "discover" {
 				groupMu.Lock()
@@ -370,7 +426,11 @@ func (s *Service) runJob(ctx context.Context, cancel context.CancelFunc, job, cf
 			summary["error"] = err.Error()
 			emit(M{"kind": "warning", "message": strings.Split(err.Error(), "\n")[0]})
 		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		summary["issues"] = issues
+		state.issues = issues
 		if summary["status"] == "完成" && issues > 0 {
 			summary["status"] = "完成（有异常）"
 		}
@@ -378,12 +438,10 @@ func (s *Service) runJob(ctx context.Context, cancel context.CancelFunc, job, cf
 			summary["screenshot"] = fmt.Sprint(run) + ".png"
 		}
 		s.mu.Lock()
-		delete(active, run)
-		syncActive()
 		job["runs"] = append(arr(job["runs"]), summary)
 		job["done"] = num(job["done"]) + 1
 		s.mu.Unlock()
-		if err != nil && ctx.Err() == nil && (isReplay || saved != nil && row["phase"] == "record") {
+		if err != nil && !pageWaitTimeout(err) && ctx.Err() == nil && (isReplay || saved != nil && row["phase"] == "record") {
 			return err
 		}
 		return nil
@@ -397,19 +455,116 @@ func (s *Service) runJob(ctx context.Context, cancel context.CancelFunc, job, cf
 		concurrency = len(devices)
 	}
 	var failure error
+	var pendingMu sync.Mutex
+	pending := []int{}
+	blocked := map[string]bool{}
+	delayed := map[string][]int{}
+	// Only timed-out discovery postpones dependent rows; healthy batches keep their order.
+	schedule := func(index int) error {
+		row := rows[index]
+		g := str(row["group"])
+		pendingMu.Lock()
+		if row["phase"] == "replay" && blocked[g] {
+			delayed[g] = append(delayed[g], index)
+			pendingMu.Unlock()
+			return nil
+		}
+		pendingMu.Unlock()
+		err := execute(index)
+		if ctx.Err() != nil {
+			return nil
+		}
+		pendingMu.Lock()
+		defer pendingMu.Unlock()
+		if pageWaitTimeout(err) && ctx.Err() == nil {
+			pending = append(pending, index)
+			if row["phase"] == "discover" {
+				blocked[g] = true
+			}
+			return nil
+		}
+		if err == nil && row["phase"] == "discover" && blocked[g] {
+			delete(blocked, g)
+			pending = append(pending, delayed[g]...)
+			delete(delayed, g)
+		}
+		return err
+	}
+	drain := func() error {
+		for ctx.Err() == nil {
+			pendingMu.Lock()
+			if len(pending) == 0 {
+				pendingMu.Unlock()
+				return nil
+			}
+			row := rows[pending[0]]
+			end := 1
+			if row["phase"] == "load" || row["phase"] == "replay" {
+				for end < len(pending) && rows[pending[end]]["phase"] == row["phase"] && (row["phase"] != "replay" || rows[pending[end]]["batch"] == row["batch"]) {
+					end++
+				}
+			}
+			batch := append([]int{}, pending[:end]...)
+			pending = pending[end:]
+			pendingMu.Unlock()
+			var workers sync.WaitGroup
+			var queueMu sync.Mutex
+			next := 0
+			var batchErr error
+			for n := 0; n < min(concurrency, len(batch)); n++ {
+				workers.Add(1)
+				go func() {
+					defer workers.Done()
+					for ctx.Err() == nil {
+						queueMu.Lock()
+						j := next
+						next++
+						queueMu.Unlock()
+						if j >= len(batch) {
+							return
+						}
+						if err := schedule(batch[j]); err != nil {
+							queueMu.Lock()
+							if batchErr == nil {
+								batchErr = err
+							}
+							queueMu.Unlock()
+							cancel()
+							return
+						}
+					}
+				}()
+			}
+			workers.Wait()
+			if batchErr != nil {
+				return batchErr
+			}
+		}
+		return nil
+	}
 	// Warm WebKit before Chromium or environment drivers start. Cancellation is
 	// reflected by the loop guard and normal finalization, without launching rows.
 	_ = s.preflightWebKit(ctx, rows, record)
 	for i := 0; i < len(rows) && ctx.Err() == nil; {
-		if len(recordings) > 0 && i == len(recordings) {
-			if e = s.restart(saved.ID, cfg, totalReplay, groups); e != nil {
+		if i > 0 && rows[i-1]["phase"] == "record" && rows[i]["phase"] != "record" {
+			if e = drain(); e != nil {
 				failure = e
 				break
+			}
+			if rerecordFailed {
+				failure = errors.New("选中组重新录入失败，已保留原保存任务，本次不进入批量重放")
+				break
+			}
+			if len(recordings) > 0 {
+				if e = s.restart(saved.ID, cfg, totalReplay, groups); e != nil {
+					failure = e
+					break
+				}
 			}
 		}
 		phase := rows[i]["phase"]
 		if phase != "load" && phase != "replay" {
-			if e = execute(i); e != nil {
+			if e = schedule(i); e != nil {
 				failure = e
 				break
 			}
@@ -436,7 +591,7 @@ func (s *Service) runJob(ctx context.Context, cancel context.CancelFunc, job, cf
 					if j >= end {
 						return
 					}
-					if err := execute(j); err != nil {
+					if err := schedule(j); err != nil {
 						errMu.Lock()
 						if failure == nil {
 							failure = err
@@ -453,6 +608,9 @@ func (s *Service) runJob(ctx context.Context, cancel context.CancelFunc, job, cf
 			break
 		}
 		i = end
+	}
+	if failure == nil && ctx.Err() == nil {
+		failure = drain()
 	}
 	if hostErr := s.closeWebKitHost(false); hostErr != nil && failure == nil {
 		failure = hostErr
