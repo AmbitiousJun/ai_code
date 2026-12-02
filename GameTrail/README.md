@@ -2,9 +2,9 @@
 
 ## 使用
 
-Windows x64 便携版为 dist/GameTrail-0.6.20.exe（0.6.20）。双击后进入 Wails v3.1.0 原生桌面窗口；Go 主程序将内嵌的 Playwright 专用 Node 驱动与浏览器解压到本次启动专用的临时目录，正常退出时清理。设置、缓存、报告和已保存的重放任务继续使用原数据目录。发行时只需复制这个 EXE。
+Windows x64 便携版为 dist/GameTrail-0.6.21.exe（0.6.21）。双击后自动启动本地服务并进入 Wails v3.1.0 原生桌面窗口；Go 主程序将内嵌的 Playwright 专用 Node 驱动与浏览器解压到本次启动专用的临时目录，正常退出时清理。设置、缓存、报告和已保存的重放任务继续使用原数据目录。发行时只需复制这个 EXE。关闭主窗口（右上角 X 或 Alt+F4）即退出整个程序，即使录制或报告子窗口仍打开；退出时取消任务、保留已保存的重放断点、回收浏览器和驱动并清理本次临时运行目录。单独关闭子窗口不退出主程序。
 
-现有 dist/GameTrail-0.6.9-macOS-arm64.zip 是历史 Node/Swift 浏览器工作台包。新版 macOS 构建脚本生成 Wails 桌面 App；本机仅验证了 macOS arm64/amd64 可交叉编译，尚未在 macOS 实机打包验收。历史包解压并双击 GameTrail.app 后，在默认浏览器打开工作台。发行包自带 Node、Chromium、WebKit 和 Apple Vision 文字识别组件。右上角“退出程序”关闭服务；运行中先点“停止”。关闭工作台标签页后，可再次打开应用。
+历史版本 GameTrail-0.6.9-macOS-arm64.zip 使用 Node/Swift 浏览器工作台包。新版 macOS 构建脚本生成 Wails 桌面 App；本机仅验证了 macOS arm64/amd64 可交叉编译，尚未在 macOS 实机打包验收。历史包解压并双击 GameTrail.app 后，在默认浏览器打开工作台。发行包自带 Node、Chromium、WebKit 和 Apple Vision 文字识别组件。历史浏览器工作台包使用右上角“退出程序”关闭服务；运行中先点“停止”。关闭工作台标签页后，可再次打开应用。
 
 1. 默认入口为虚构模板 `https://game.example.invalid/play/{gameId}?lang={lang}`，启动前请换成实际入口。变量按行填写，例如 `gameId=demo-a,demo-b,demo-c` 和 `lang=en-US,fr-FR`。组合按配置框的行顺序由外到内展开，每行按填写顺序取值，替换 URL 时编码。多变量回放中，第一行当前值的所有环境结束后才开始下一个值，同一值内可并发。只有一个模板变量时，各值的环境仍可并发。单任务的模板组合数和运行数均无固定上限。选择两个设备、按 gameId 隔离并开启探索时，共执行 3 次发现和 12 次回放。
 2. 勾选设备。内置 Windows Chrome、macOS Safari、iPhone 和 Android 的横竖屏预设。Safari 和 iPhone 预设在两种主机上均使用 WebKit。Android 竖屏与 iPhone 竖屏共用 390×664 CSS 像素视口、390×844 屏幕和 3 倍像素比。自定义配置在“自定义机型与探索参数”里填写，离开输入框后即可勾选。例如：
@@ -76,7 +76,7 @@ source=network 表示浏览器观察到网络响应，cache 表示本机命中�
 
 | 位置 | 职责 |
 | --- | --- |
-| main.go、desktop.go、activation.go | Wails v3.1.0 桌面、回环 HTTP、便携资源解压、录制/报表子窗口、下载、同数据目录激活和退出清理 |
+| main.go、desktop.go、desktop_shutdown.go、activation.go | Wails v3.1.0 桌面、回环 HTTP、便携资源解压、录制/报表子窗口、下载、同数据目录激活和退出清理 |
 | internal/service/config.go、presets.json | 默认配置、设备、输入校验、变量展开、分组与环境排序 |
 | internal/service/scheduler.go、exploration.go | Go 任务调度、按钮 DFS、源码候选顺序、路径记录、探索重放、GET 稳定策略及报告 |
 | internal/service/manual_record.go、manual_replay.go | Go 手动录入、验证、重录与逐路径回放状态机 |

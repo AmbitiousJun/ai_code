@@ -15,15 +15,17 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
 	"gametrail/internal/pixels"
 	"gametrail/internal/service"
 	"github.com/wailsapp/wails/v3/pkg/application"
+	"github.com/wailsapp/wails/v3/pkg/events"
 )
 
-var version = "0.6.20"
+var version = "0.6.21"
 
 func main() {
 	if err := run(); err != nil {
@@ -111,7 +113,9 @@ func run() error {
 		}
 		return err
 	}
-	defer svc.Close()
+	// OnceFunc also makes concurrent callers wait for cleanup to finish.
+	stopBackend := sync.OnceFunc(svc.Close)
+	defer stopBackend()
 	svc.UIPath = filepath.Join(root, "ui")
 	svc.DriverPath = filepath.Join(root, "src", "browser-driver.js")
 	svc.Version = version
@@ -150,9 +154,18 @@ func run() error {
 			}
 		}
 	} else {
-		app = application.New(application.Options{Name: "GameTrail", Description: "GameTrail 游戏资源预热器", Icon: desktopIcon(), OnShutdown: svc.Close, Mac: application.MacOptions{ApplicationShouldTerminateAfterLastWindowClosed: true}})
-		svc.OnQuit = app.Quit
+		shutdown := &desktopShutdown{close: stopBackend}
+		app = application.New(application.Options{Name: "GameTrail", Description: "GameTrail 游戏资源预热器", Icon: desktopIcon(), OnShutdown: func() { shutdown.ready.Store(true) }, Mac: application.MacOptions{ApplicationShouldTerminateAfterLastWindowClosed: true}})
+		shutdown.quit = app.Quit
+		svc.OnQuit = shutdown.request
 		mainWindow = app.Window.NewWithOptions(application.WebviewWindowOptions{Title: "GameTrail", Width: 1440, Height: 960, MinWidth: 960, MinHeight: 650, URL: base})
+		mainWindow.RegisterHook(events.Common.WindowClosing, func(event *application.WindowEvent) {
+			// Wails emits WindowClosing again while App.Quit closes all windows.
+			if !shutdown.ready.Load() {
+				event.Cancel()
+				shutdown.request()
+			}
+		})
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/desktop/identity", func(w http.ResponseWriter, r *http.Request) {
@@ -191,6 +204,9 @@ func run() error {
 	mux.Handle("/", svc.Handler())
 	server := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
 	defer server.Close()
+	// Keep pixel RPC available until cancelled browser operations have stopped.
+	// Also wait for a close worker when the OS or menu quits Wails directly.
+	defer stopBackend()
 	go server.Serve(listener)
 	fmt.Println("GameTrail listening on " + base)
 	if *headless {
