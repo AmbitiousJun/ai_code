@@ -389,10 +389,9 @@ main > section { min-width:0; }
   animation:progressSweep 2.4s ease-in-out infinite;
 }
 @keyframes progressSweep { from { transform:translateX(-100%); } to { transform:translateX(100%); } }
+/* Keep active-work status animations visible; reduce only progress width motion. */
 @media (prefers-reduced-motion:reduce) {
-  .cache-controls button[aria-busy="true"]::before { animation:none; }
   .progressTrack span { transition:none; }
-  .progressTrack.running span::after { animation:none; background:none; }
 }
 
 header .picker { margin-left:auto; min-width:7em; }
