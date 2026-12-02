@@ -6,12 +6,14 @@ import (
 	"time"
 )
 
-// One policy instance per driver, called by its single recovery worker. Entry
-// retries do not consume the engine budget. Browser observations stay in Node.
+// Manual replay owns one policy per path across driver processes; other modes
+// own one per driver. Calls are serialized, including after its recovery worker
+// exits. Entry retries do not consume the budget. Observations stay in Node.
 type browserRecovery struct {
 	row      M
 	session  bool
 	restarts int
+	bounded  bool
 	wait     func(context.Context, time.Duration) error
 	emit     func(M)
 }
@@ -25,7 +27,7 @@ func (r *browserRecovery) decide(ctx context.Context, info M) M {
 	}
 	message := str(info["reason"])
 	if info["kind"] != "entry" {
-		if str(r.row["phase"]) == "replay" && str(obj(r.row["device"])["engine"]) == "webkit" && r.session && r.restarts >= 2 {
+		if (r.bounded || str(r.row["phase"]) == "replay" && str(obj(r.row["device"])["engine"]) == "webkit" && r.session) && r.restarts >= 2 {
 			return M{"retry": false, "code": "ENGINE_REPLAY_EXHAUSTED", "message": fmt.Sprintf("浏览器重建 %d 次后仍失败 · %s", r.restarts, message)}
 		}
 		r.restarts++

@@ -30,26 +30,52 @@ func (s *Service) executeManualReplay(ctx context.Context, run int, start M, pat
 		if len(paths) > 0 {
 			emit(M{"kind": "action", "message": fmt.Sprintf("批量重放路径 %d", i+1)})
 		}
-		sessionStart := clone(start)
-		sessionStart["session"] = true
-		sessionStart["library"] = []any{}
-		stepDone := make(chan error, 1)
+		policy := &browserRecovery{row: obj(start["row"]), session: true, bounded: true, wait: sleepExploration, emit: emit}
+		var err, stepErr error
 		started := false
-		ready := func(d *driver) {
-			started = true
-			go func() {
-				var stepErr error
-				if len(paths) > 0 {
-					stepErr = d.replayPath(ctx, obj(paths[i]), obj(start["cfg"]), emit)
-				}
-				_, closeErr := d.command(ctx, "close", M{})
-				if stepErr == nil && closeErr != nil {
-					stepErr = closeErr
-				}
-				stepDone <- stepErr
-			}()
+		for {
+			attemptCtx, cancelAttempt := context.WithCancel(ctx)
+			sessionStart := clone(start)
+			sessionStart["session"] = true
+			sessionStart["library"] = []any{}
+			stepDone := make(chan error, 1)
+			started = false
+			ready := func(d *driver) {
+				started = true
+				go func() {
+					var stepErr error
+					if len(paths) > 0 {
+						stepErr = d.replayPath(attemptCtx, obj(paths[i]), obj(start["cfg"]), emit)
+					}
+					_, closeErr := d.command(attemptCtx, "close", M{})
+					if stepErr == nil && closeErr != nil {
+						stepErr = closeErr
+					}
+					stepDone <- stepErr
+				}()
+			}
+			_, _, err = s.executeDriverWithRecovery(attemptCtx, run, sessionStart, log, checkpoint, policy, ready)
+			cancelAttempt()
+			if started {
+				stepErr = <-stepDone
+			}
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			var exited *unexpectedDriverExit
+			if !errors.As(err, &exited) {
+				break
+			}
+			decision := policy.decide(ctx, M{"kind": "engine", "reason": exited.Error()})
+			if decision["retry"] == true {
+				continue
+			}
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			err = &driverError{code: str(decision["code"]), message: str(decision["message"])}
+			break
 		}
-		_, _, err := s.executeDriver(ctx, run, sessionStart, log, checkpoint, ready)
 		if err != nil {
 			var engine *driverError
 			if !errors.As(err, &engine) || engine.code != "ENGINE_REPLAY_EXHAUSTED" || ctx.Err() != nil {
@@ -72,12 +98,6 @@ func (s *Service) executeManualReplay(ctx context.Context, run int, start M, pat
 		}
 		if !started {
 			return nil, errors.New("浏览器驱动未就绪便结束了回放")
-		}
-		var stepErr error
-		select {
-		case stepErr = <-stepDone:
-		case <-ctx.Done():
-			return nil, ctx.Err()
 		}
 		if err := ctx.Err(); err != nil {
 			return nil, err
