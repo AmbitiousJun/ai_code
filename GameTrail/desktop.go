@@ -41,10 +41,11 @@ type desktopWindow struct {
 // app and base are immutable before HTTP serving starts. Window references and
 // their URLs are protected by mu; UI close callbacks only set an atomic flag.
 type desktopBridge struct {
-	base    string
-	app     *application.App
-	mu      sync.Mutex
-	windows map[string]*desktopWindow
+	base       string
+	app        *application.App
+	mainWindow desktopMainWindow
+	mu         sync.Mutex
+	windows    map[string]*desktopWindow
 }
 
 func (b *desktopBridge) allowed(w http.ResponseWriter, r *http.Request) bool {
@@ -55,6 +56,7 @@ func (b *desktopBridge) allowed(w http.ResponseWriter, r *http.Request) bool {
 	return true
 }
 func (b *desktopBridge) register(mux *http.ServeMux) {
+	mux.HandleFunc("/api/desktop/window", b.handleMainWindow)
 	mux.HandleFunc("/api/desktop/open", func(w http.ResponseWriter, r *http.Request) {
 		if !b.allowed(w, r) {
 			return

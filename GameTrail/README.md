@@ -2,7 +2,7 @@
 
 ## 使用
 
-Windows x64 便携版为 dist/GameTrail-0.6.21.exe（0.6.21）。双击后自动启动本地服务并进入 Wails v3.1.0 原生桌面窗口；Go 主程序将内嵌的 Playwright 专用 Node 驱动与浏览器解压到本次启动专用的临时目录，正常退出时清理。设置、缓存、报告和已保存的重放任务继续使用原数据目录。发行时只需复制这个 EXE。关闭主窗口（右上角 X 或 Alt+F4）即退出整个程序，即使录制或报告子窗口仍打开；退出时取消任务、保留已保存的重放断点、回收浏览器和驱动并清理本次临时运行目录。单独关闭子窗口不退出主程序。
+Windows x64 便携版为 dist/GameTrail-0.7.0.exe（0.7.0）。双击后自动启动本地服务并进入 Wails v3.1.0 原生桌面窗口；主窗口使用一体化标题栏，支持拖动空白区、双击最大化或还原，以及最小化、关闭和边缘缩放。Go 主程序将内嵌的 Playwright 专用 Node 驱动与浏览器解压到本次启动专用的临时目录，正常退出时清理。设置、缓存、报告和已保存的重放任务继续使用原数据目录。发行时只需复制这个 EXE。关闭主窗口（右上角 X 或 Alt+F4）即退出整个程序，即使录制或报告子窗口仍打开；退出时取消任务、保留已保存的重放断点、回收浏览器和驱动并清理本次临时运行目录。单独关闭子窗口不退出主程序。
 
 历史版本 GameTrail-0.6.9-macOS-arm64.zip 使用 Node/Swift 浏览器工作台包。新版 macOS 构建脚本生成 Wails 桌面 App；本机仅验证了 macOS arm64/amd64 可交叉编译，尚未在 macOS 实机打包验收。历史包解压并双击 GameTrail.app 后，在默认浏览器打开工作台。发行包自带 Node、Chromium、WebKit 和 Apple Vision 文字识别组件。历史浏览器工作台包使用右上角“退出程序”关闭服务；运行中先点“停止”。关闭工作台标签页后，可再次打开应用。
 
@@ -14,7 +14,7 @@ Windows x64 便携版为 dist/GameTrail-0.6.21.exe（0.6.21）。双击后自动
    ```
 
 3. 点击“启动任务”。每个入口和设备使用单独的浏览器上下文；模板变量 lang 同时设置浏览器 locale。录入和发现串行运行。普通资源加载和路径重放均按环境并发，每个环境内的路径依次执行；“并发实例数”留空时取本任务所选机型数，填写 1 可串行运行。启动已保存任务时同样采用工作台的并发设置。任务包含 Windows WebKit 设备时，程序会先预热一次共享图形环境，再启动所选环境；Safari 与 iPhone 等 WebKit 环境共享本任务的浏览器进程，各环境仍使用独立上下文并发执行。每个环境从开始导航起默认最多等待 60 秒；按来源和路径去重的 GET 全部结束且连续一个静默窗口无新活动时提前继续。工作台可配置 GET 静默窗口（0.1–30 秒，默认 1 秒），重载入口和点击后等待也采用该窗口。已收到入口响应但资源仍在下载时，到上限即继续；未取得入口响应时，导航超时记为异常（最多 45 秒）。手动录入每条路径最多 100 个动作。源码模式每个发现环境默认最多试 8 个函数；切换到按钮模式时，同一参数表示每条路径的最大点击深度。页面加载等待上限可设为任意正整数秒。
-4. 工作台顶栏显示当前服务版本，可选择浅色、深色或适应系统。主题随数据目录保存，工作台与录制窗口共用。时间线及报告资源清单中的 HTTP(S) 链接可在新标签页打开。运行监控默认展开可横向滚动的实例预览列表，约每 1–2 秒更新一次，可折叠。时间线和任务历史显示北京时间，新写入的逐请求日志使用带 +08:00 偏移的时间戳。时间线可筛选异常、探索、iframe 或缓存命中。任务运行时，进度条持续从左向右扫光。总进度包含发现和回放运行；GET 200 指标按完整 URL 去重。同 URL 跨设备或语言的具体结果可查逐请求日志。黄色和红色事件附文字。顶部异常次数统计网络失败及 HTTP 4xx/5xx。
+4. 左侧导航切换工作台、重放任务、任务报告和设置。工作台配置区与监控区独立滚动，启动/停止固定在配置区底部；可用“收起配置”扩大监控空间。顶栏显示当前服务版本，在“设置”选择浅色、深色或适应系统。主题随数据目录保存，工作台与录制窗口共用。时间线及报告资源清单中的 HTTP(S) 链接可在新标签页打开。运行监控默认展开可横向滚动的实例预览列表，约每 1–2 秒更新一次，可折叠。时间线和任务历史显示北京时间，新写入的逐请求日志使用带 +08:00 偏移的时间戳。时间线可筛选异常、探索、iframe 或缓存命中。任务运行时，进度条持续从左向右扫光。总进度包含发现和回放运行；GET 200 指标按完整 URL 去重。同 URL 跨设备或语言的具体结果可查逐请求日志。黄色和红色事件附文字。顶部异常次数统计网络失败及 HTTP 4xx/5xx。
 5. 任务报告支持勾选多项或全选，确认后删除所选任务的报告、日志和截图。
 6. 在“任务报告”打开某个环境的结束截图，展开成功资源清单，或下载 JSON 和 NDJSON。report.json 中的 runs 数组记录入口、设备、变量和异常数。resources[].runs 可反查各资源出现在哪些环境。events.ndjson 记录时间、运行序号、方法、URL、HTTP 状态、来源和探索事件。报告保留完整 URL，使用生产 token 时需注意报告的存放与分享范围。
 
@@ -76,7 +76,7 @@ source=network 表示浏览器观察到网络响应，cache 表示本机命中�
 
 | 位置 | 职责 |
 | --- | --- |
-| main.go、desktop.go、desktop_shutdown.go、activation.go | Wails v3.1.0 桌面、回环 HTTP、便携资源解压、录制/报表子窗口、下载、同数据目录激活和退出清理 |
+| main.go、desktop.go、desktop_chrome.go、desktop_shutdown.go、activation.go | Wails v3.1.0 桌面、主窗口控制、回环 HTTP、便携资源解压、录制/报表子窗口、下载、同数据目录激活和退出清理 |
 | internal/service/config.go、presets.json | 默认配置、设备、输入校验、变量展开、分组与环境排序 |
 | internal/service/scheduler.go、exploration.go | Go 任务调度、按钮 DFS、源码候选顺序、路径记录、探索重放、GET 稳定策略及报告 |
 | internal/service/manual_record.go、manual_replay.go | Go 手动录入、验证、重录与逐路径回放状态机 |
@@ -92,7 +92,7 @@ source=network 表示浏览器观察到网络响应，cache 表示本机命中�
 | src/exploration-operations.js、explore.js、frame-functions.js | DOM/Cocos/OCR 候选页面操作、点击/导航观察、frame 内源码扫描与函数调用；调度决策由 Go 执行 |
 | src/manual.js、manual-actions.js | 录制输入与 DOM/Cocos 绑定、frame 定位、语义/像素点击等页面原语 |
 | src/pixel-button.js、pixel-pool.js、icons.js、ocr.js | 截图、画布定位和 Go 图像/OCR 服务 RPC 桥接 |
-| ui/ | 原有工作台和录制 HTML/CSS/JavaScript；desktop.js 显式连接桌面窗口/外链/下载桥接 |
+| ui/ | 原生 HTML/CSS/JavaScript 工作台与录制窗口；shell.js 管理独立视图和配置区，desktop.js 连接桌面窗口/外链/下载桥接 |
 | native/GameTrail.ico、GameTrail.icns、winres.json、vision.swift | 两平台图标、Windows PE 图标/版本/高 DPI 资源模板与 Apple Vision OCR |
 | native/windows-webkit/ | WebKit 音频助手、LibreSSL SNI 补丁和许可证；安装及打包核对原 DLL 哈希 |
 | scripts/host-go.cjs、package-win.ps1、package-mac.sh、install-browsers.js | 本机平台 Go 启动/测试、单 EXE/App 打包和锁定浏览器安装 |

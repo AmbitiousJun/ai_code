@@ -25,7 +25,7 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/events"
 )
 
-var version = "0.6.21"
+var version = "0.7.0"
 
 func main() {
 	if err := run(); err != nil {
@@ -158,7 +158,7 @@ func run() error {
 		app = application.New(application.Options{Name: "GameTrail", Description: "GameTrail 游戏资源预热器", Icon: desktopIcon(), OnShutdown: func() { shutdown.ready.Store(true) }, Mac: application.MacOptions{ApplicationShouldTerminateAfterLastWindowClosed: true}})
 		shutdown.quit = app.Quit
 		svc.OnQuit = shutdown.request
-		mainWindow = app.Window.NewWithOptions(application.WebviewWindowOptions{Title: "GameTrail", Width: 1440, Height: 960, MinWidth: 960, MinHeight: 650, URL: base})
+		mainWindow = app.Window.NewWithOptions(application.WebviewWindowOptions{Title: "GameTrail", Width: 1440, Height: 960, MinWidth: 960, MinHeight: 650, URL: base, Frameless: runtime.GOOS == "windows"})
 		mainWindow.RegisterHook(events.Common.WindowClosing, func(event *application.WindowEvent) {
 			// Wails emits WindowClosing again while App.Quit closes all windows.
 			if !shutdown.ready.Load() {
@@ -200,7 +200,11 @@ func run() error {
 		}
 		pool.ServeHTTP(w, r)
 	})
-	(&desktopBridge{base: base, app: app, windows: map[string]*desktopWindow{}}).register(mux)
+	bridge := &desktopBridge{base: base, app: app, windows: map[string]*desktopWindow{}}
+	if mainWindow != nil {
+		bridge.mainWindow = mainWindow
+	}
+	bridge.register(mux)
 	mux.Handle("/", svc.Handler())
 	server := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
 	defer server.Close()

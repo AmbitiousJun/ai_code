@@ -10,6 +10,78 @@ window.gameTrailDesktopReady = (async () => {
   };
   const open = url => request('/api/desktop/open?url=' + encodeURIComponent(url), {method:'POST'});
   window.GameTrailDesktop = {open, close:() => request('/api/desktop/close-record', {method:'POST'})};
+  document.documentElement.dataset.desktop = 'true';
+  const titlebar = document.querySelector('.app-titlebar');
+  if (titlebar) {
+    const controls = titlebar.querySelector('.window-controls');
+    const windowAction = (action, edge) => request('/api/desktop/window?action=' + action + (edge ? '&edge=' + edge : ''), {method:'POST'});
+    let maximized = false, nativeControls = false, syncing = false;
+    const syncState = async () => {
+      if (syncing) return;
+      syncing = true;
+      try {
+        const result = await fetch('/api/desktop/window?action=state', {method:'POST'});
+        if (!result.ok) return;
+        const state = await result.json();
+        document.documentElement.dataset.platform = state.platform;
+        nativeControls = state.platform === 'windows' && state.frameless;
+        maximized = state.maximized;
+        document.documentElement.dataset.maximized = String(maximized);
+        if (controls) controls.hidden = !nativeControls;
+        const maximize = controls?.querySelector('[data-window-action="toggle-maximize"]');
+        if (maximize) {
+          maximize.setAttribute('aria-label', maximized ? '还原窗口' : '最大化窗口');
+          maximize.title = maximized ? '还原窗口' : '最大化窗口';
+          maximize.dataset.maximized = String(maximized);
+        }
+      } catch (error) { console.error('GameTrail window state:', error); }
+      finally { syncing = false; }
+    };
+    const act = async (action, edge) => {
+      try { await windowAction(action, edge); await syncState(); }
+      catch (error) { console.error('GameTrail window:', error); }
+    };
+    controls?.addEventListener('click', event => {
+      const button = event.target.closest('[data-window-action]');
+      if (button && nativeControls) void act(button.dataset.windowAction);
+    });
+    const draggable = target => target instanceof Element && target.closest('[data-window-drag]') &&
+      !target.closest('button,select,input,textarea,a,[contenteditable]:not([contenteditable="false"]),[data-window-action]');
+    let pendingDrag = null;
+    const resizeEdge = event => {
+      if (maximized) return '';
+      const width = document.documentElement.clientWidth, height = document.documentElement.clientHeight;
+      // Avoid the scrollbar gutter, while preserving native-sized edge targets.
+      if (event.clientX >= width || event.clientY >= height) return '';
+      const x = event.clientX < 5 ? 'w' : width - event.clientX < 5 ? 'e' : '';
+      const y = event.clientY < 5 ? 'n' : height - event.clientY < 5 ? 's' : '';
+      return x || y ? y + x + '-resize' : '';
+    };
+    document.addEventListener('mousedown', event => {
+      if (!nativeControls || event.button !== 0) return;
+      const edge = resizeEdge(event);
+      if (edge) { event.preventDefault(); void act('resize', edge); return; }
+      if (draggable(event.target) && event.detail === 1) pendingDrag = {x:event.clientX, y:event.clientY};
+    }, true);
+    document.addEventListener('mousemove', event => {
+      if (!nativeControls) return;
+      const edge = resizeEdge(event);
+      document.documentElement.style.cursor = edge || '';
+      if (pendingDrag && event.buttons === 1 && Math.hypot(event.clientX-pendingDrag.x, event.clientY-pendingDrag.y) >= 3) {
+        pendingDrag = null;
+        event.preventDefault();
+        void act('drag');
+      }
+    }, true);
+    window.addEventListener('mouseup', () => { pendingDrag = null; }, true);
+    window.addEventListener('blur', () => { pendingDrag = null; document.documentElement.style.cursor = ''; });
+    titlebar.addEventListener('dblclick', event => {
+      if (nativeControls && draggable(event.target)) { event.preventDefault(); void act('toggle-maximize'); }
+    });
+    window.addEventListener('resize', syncState);
+    window.addEventListener('focus', syncState);
+    await syncState();
+  }
   document.addEventListener('click', async event => {
     const anchor = event.target.closest('a');
     if (!anchor) return;

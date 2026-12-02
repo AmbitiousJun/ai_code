@@ -47,6 +47,7 @@ test("关闭探索时，工作台按默认和自定义并发数加载资源并�
   const page = await browser.newPage();
   await page.goto(base);
   await page.locator("#devices input[value=win]").waitFor();
+  await page.locator('nav button[data-view="settings"]').click();
   await page.locator("#theme-trigger").click();
   await page.getByRole("option",{name:"适应系统"}).click();
   await page.emulateMedia({colorScheme:"dark"});
@@ -55,6 +56,7 @@ test("关闭探索时，工作台按默认和自定义并发数加载资源并�
   await page.waitForFunction(() => document.documentElement.dataset.theme === "dark");
   await page.emulateMedia({colorScheme:"light"});
   await page.waitForFunction(() => document.documentElement.dataset.theme === "light");
+  await page.locator('nav button[data-view="workspace"]').click();
   await page.locator("#explore").uncheck();
   await page.locator("#template").fill("http://127.0.0.1:" + site.address().port + "/{gameId}");
   await page.locator("#variables").fill("gameId=a,b,c");
@@ -76,6 +78,11 @@ test("关闭探索时，工作台按默认和自定义并发数加载资源并�
     await page.locator("#start").click();
     try {
       await page.waitForFunction(n => document.querySelectorAll("#screens img").length === n, expected);
+      const eventsBefore = await page.locator('#events tr').count();
+      await page.locator('nav button[data-view="settings"]').click();
+      await page.locator('nav button[data-view="workspace"]').click();
+      assert.equal(await page.locator('#screens img').count(), expected);
+      assert.ok(await page.locator('#events tr').count() >= eventsBefore);
     } catch (err) {
       const {job} = await (await fetch(base + "/api/state")).json();
       throw Error(JSON.stringify({limit, status:job?.status, runs:job?.runs, screenImages:await page.locator("#screens img").count(), screenCards:await page.locator("#screens figure").count(), events:job?.events?.slice(-12), err:await page.locator("#err").innerText()}), {cause:err});
