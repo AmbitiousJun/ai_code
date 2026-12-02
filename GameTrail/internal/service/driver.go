@@ -17,6 +17,43 @@ import (
 	"time"
 )
 
+// Stderr is retained internally, never included in shared reports or events.
+type unexpectedDriverExit struct {
+	cause      error
+	exitCode   int
+	stderrTail string
+}
+
+func (e *unexpectedDriverExit) Error() string {
+	return fmt.Sprintf("浏览器驱动意外退出（退出码 %d / 0x%08x）", e.exitCode, uint32(e.exitCode))
+}
+func (e *unexpectedDriverExit) Unwrap() error { return e.cause }
+
+type driverWriteError struct{ cause error }
+
+func (e *driverWriteError) Error() string { return "浏览器驱动写入失败: " + e.cause.Error() }
+func (e *driverWriteError) Unwrap() error { return e.cause }
+
+type driverStderr struct {
+	mu   sync.Mutex
+	tail []byte
+}
+
+func (b *driverStderr) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if len(p) >= 8192 {
+		b.tail = append(b.tail[:0], p[len(p)-8192:]...)
+	} else {
+		b.tail = append(b.tail, p...)
+		if len(b.tail) > 8192 {
+			b.tail = append([]byte(nil), b.tail[len(b.tail)-8192:]...)
+		}
+	}
+	return len(p), nil
+}
+func (b *driverStderr) String() string { b.mu.Lock(); defer b.mu.Unlock(); return string(b.tail) }
+
 type driverError struct{ code, message string }
 
 func (e *driverError) Error() string { return e.message }
@@ -107,7 +144,7 @@ func (d *driver) writeLoop() {
 			if preview && d.hasTerminalResult() {
 				continue
 			}
-			d.shutdown(fmt.Errorf("浏览器驱动写入失败: %w", err))
+			d.shutdown(&driverWriteError{cause: err})
 			return
 		}
 	}
@@ -297,6 +334,9 @@ func (s *Service) cacheRPC(method string, args []any, transferDir string) (any, 
 	return nil, fmt.Errorf("未知 RPC %s", method)
 }
 func (s *Service) executeDriver(ctx context.Context, run int, start M, onEvent func(M), onCheckpoint func(int) error, onReady ...func(*driver)) (M, []any, error) {
+	return s.executeDriverWithRecovery(ctx, run, start, onEvent, onCheckpoint, nil, onReady...)
+}
+func (s *Service) executeDriverWithRecovery(ctx context.Context, run int, start M, onEvent func(M), onCheckpoint func(int) error, policy *browserRecovery, onReady ...func(*driver)) (M, []any, error) {
 	var eventMu sync.Mutex
 	parentEvent := onEvent
 	onEvent = func(event M) { eventMu.Lock(); defer eventMu.Unlock(); parentEvent(event) }
@@ -317,16 +357,20 @@ func (s *Service) executeDriver(ctx context.Context, run int, start M, onEvent f
 	}
 	cmd := exec.CommandContext(ctx, s.NodePath, s.DriverPath)
 	hideCommandWindow(cmd)
-	cmd.Stderr = os.Stderr
+	stderr := &driverStderr{}
+	cmd.Stderr = stderr
 	cmd.WaitDelay = 5 * time.Second
 	in, e := cmd.StdinPipe()
 	if e != nil {
 		return nil, nil, e
 	}
-	out, e := cmd.StdoutPipe()
+	out, childOut, e := os.Pipe()
 	if e != nil {
 		return nil, nil, e
 	}
+	cmd.Stdout = childOut
+	defer out.Close()
+	defer childOut.Close()
 	var terminateOnce sync.Once
 	terminate := func() { terminateOnce.Do(func() { terminateDriver(cmd) }) }
 	d := newDriver(in, terminate)
@@ -352,6 +396,29 @@ func (s *Service) executeDriver(ctx context.Context, run int, start M, onEvent f
 	if e = cmd.Start(); e != nil {
 		return nil, nil, e
 	}
+	childOut.Close()
+	closeProcesses, e := bindDriverProcesses(cmd)
+	if e != nil {
+		terminate()
+		cmd.Wait()
+		return nil, nil, e
+	}
+	defer closeProcesses()
+	// Own stdout independently of exec's pipe cleanup: Wait may observe Node's
+	// death while a descendant still holds stdout, without discarding its result.
+	waitDone := make(chan error, 1)
+	readDone := make(chan struct{})
+	defer close(readDone)
+	go func() {
+		err := cmd.Wait()
+		closeProcesses()
+		waitDone <- err
+		select {
+		case <-readDone:
+		case <-time.After(2 * time.Second):
+			out.Close()
+		}
+	}()
 	d.processID = cmd.Process.Pid
 	s.mu.Lock()
 	s.drivers[run] = d
@@ -359,12 +426,13 @@ func (s *Service) executeDriver(ctx context.Context, run int, start M, onEvent f
 	defer func() { s.mu.Lock(); delete(s.drivers, run); delete(s.frames, run); s.mu.Unlock(); in.Close() }()
 	if e = d.send(start); e != nil {
 		terminate()
-		cmd.Wait()
+		<-waitDone
 		return nil, nil, e
 	}
 	var result M
 	var library []any
 	var failure error
+	var stdoutFailure bool
 	var readyOnce sync.Once
 	type rpcJob struct {
 		value      M
@@ -401,7 +469,9 @@ func (s *Service) executeDriver(ctx context.Context, run int, start M, onEvent f
 			failRPC(err)
 		}
 	}
-	policy := &browserRecovery{row: obj(start["row"]), session: start["session"] == true, wait: sleepExploration, emit: onEvent}
+	if policy == nil {
+		policy = &browserRecovery{row: obj(start["row"]), session: start["session"] == true, wait: sleepExploration, emit: onEvent}
+	}
 	worker := func(queue <-chan rpcJob, kind string) {
 		defer workers.Done()
 		for job := range queue {
@@ -529,6 +599,7 @@ func (s *Service) executeDriver(ctx context.Context, run int, start M, onEvent f
 	cancelControl()
 	if scanErr := scanner.Err(); scanErr != nil && failure == nil {
 		failure = scanErr
+		stdoutFailure = true
 	}
 	if result == nil || failure != nil {
 		cancelRPC()
@@ -543,7 +614,11 @@ func (s *Service) executeDriver(ctx context.Context, run int, start M, onEvent f
 	close(hostQueue)
 	workers.Wait()
 	rpcFailureMu.Lock()
-	if failure == nil {
+	var pipeFailure *driverWriteError
+	if rpcFailure != nil && !errors.As(rpcFailure, &pipeFailure) {
+		failure = rpcFailure
+		stdoutFailure = false
+	} else if failure == nil {
 		failure = rpcFailure
 	}
 	rpcFailureMu.Unlock()
@@ -553,7 +628,9 @@ func (s *Service) executeDriver(ctx context.Context, run int, start M, onEvent f
 	if failure != nil {
 		terminate()
 	}
-	wait := cmd.Wait()
+	waitDeadline := time.AfterFunc(2*time.Second, func() { terminate(); closeProcesses() })
+	wait := <-waitDone
+	waitDeadline.Stop()
 	if ctx.Err() != nil {
 		return result, library, ctx.Err()
 	}
@@ -566,8 +643,22 @@ func (s *Service) executeDriver(ctx context.Context, run int, start M, onEvent f
 			failure = wait
 		}
 	}
-	if failure == nil && result == nil {
-		failure = errors.New("浏览器驱动未返回结果")
+	if result == nil {
+		var pipeFailure *driverWriteError
+		if failure == nil || errors.As(failure, &pipeFailure) || failure == wait || stdoutFailure && errors.Is(failure, os.ErrClosed) {
+			cause := wait
+			if cause == nil {
+				cause = failure
+			}
+			if cause == nil {
+				cause = io.ErrUnexpectedEOF
+			}
+			code := -1
+			if cmd.ProcessState != nil {
+				code = cmd.ProcessState.ExitCode()
+			}
+			failure = &unexpectedDriverExit{cause: cause, exitCode: code, stderrTail: stderr.String()}
+		}
 	}
 	return result, library, failure
 }
