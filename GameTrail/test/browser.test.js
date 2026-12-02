@@ -431,6 +431,8 @@ test("源码模式在子 frame 中直接调用方法，跳过无反馈候选，�
 });
 
 test("入口 GET 静默提前完成，重复心跳不续时，慢正文受等待上限约束", async t => {
+  const {runOne} = require("../src/runner");
+  const {Cache} = require("./session-cache");
   const dir = fs.mkdtempSync(path.join(os.tmpdir(),"gt-idle-"));
   const cache = new Cache(dir);
   let heartbeats = 0;
@@ -452,10 +454,14 @@ test("入口 GET 静默提前完成，重复心跳不续时，慢正文受等待
     const cfg = {...appDefaults, explore:false, quietSeconds:limited ? 0.4 : 2, waitSeconds:limited ? 2 : 8,
       template:"http://127.0.0.1:"+server.address().port+(limited ? "/limit" : "/idle")};
     let elapsed;
-    await runOne(plan(cfg)[0],cfg,cache,new AbortController().signal,()=>{},[],path.join(dir,"end.png"),null,{
-      interact: async page => { elapsed = await page.evaluate(() =>
-        performance.now()); }
-    });
+    const started = Date.now();
+    const work = runOne(plan(cfg)[0],cfg,cache,new AbortController().signal,()=>{},[],path.join(dir,"end.png"),null,{
+      interact: async page => { elapsed = await page.evaluate(() => performance.now()); }
+    },{probeMs:3000,stallMs:30000,recover:async()=>({retry:true})});
+    if (limited) {
+      await assert.rejects(work, error => error.code === 'PAGE_WAIT_TIMEOUT');
+      elapsed = Date.now() - started;
+    } else await work;
     assert.ok(elapsed >= 1900 && elapsed < (limited ? 4000 : 6000), "等待毫秒 " + elapsed);
   }
   assert.ok(heartbeats >= 10);

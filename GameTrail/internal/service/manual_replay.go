@@ -77,6 +77,12 @@ func (s *Service) executeManualReplay(ctx context.Context, run int, start M, pat
 			break
 		}
 		if err != nil {
+			if pageWaitTimeout(err) {
+				if checkpointErr := checkpoint(i); checkpointErr != nil {
+					return nil, checkpointErr
+				}
+				return M{"replayedPaths": replayed, "frames": frames, "uniqueGET": len(urls)}, err
+			}
 			var engine *driverError
 			if !errors.As(err, &engine) || engine.code != "ENGINE_REPLAY_EXHAUSTED" || ctx.Err() != nil {
 				return nil, err

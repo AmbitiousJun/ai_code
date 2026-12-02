@@ -189,7 +189,7 @@ async function loadEntry(page, observed, seconds, signal) {
       return;
     } catch (error) {
       signal.throwIfAborted();
-      if (!observed.entryRetry || page.isClosed()) throw error;
+      if (error.code === 'PAGE_WAIT_TIMEOUT' || !observed.entryRetry || page.isClosed()) throw error;
       await observed.entryRetry(error);
     }
   }
@@ -201,14 +201,18 @@ async function loadOnce(page, observed, seconds, signal) {
   observed.paths.clear();
   observed.active.clear();
   observed.entryStartedAt = start;
-  const response = await page.goto(observed.entry, {waitUntil:"commit", timeout:Math.min(45000, budget)});
+  const timeout = () => Object.assign(Error(`页面等待超时（上限 ${seconds} 秒）`), {code:'PAGE_WAIT_TIMEOUT'});
+  let response;
+  try { response = await page.goto(observed.entry, {waitUntil:"commit", timeout:Math.min(45000, budget)}); }
+  catch (error) { if (error.name === 'TimeoutError') throw timeout(); throw error; }
   if (!response || !response.ok())
     throw Error("入口 HTTP " + (response?.status() || "无响应"));
   while (true) {
     signal.throwIfAborted();
     const now = Date.now();
     const quietAt = Math.max(start, observed.lastGET) + observed.quietMs;
-    if (now >= deadline || (!observed.active.size && now >= quietAt)) return;
+    if (!observed.active.size && now >= quietAt) return;
+    if (now >= deadline) throw timeout();
     await page.waitForTimeout(Math.min(100, deadline - now));
   }
 }
