@@ -23,7 +23,7 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/application"
 )
 
-var version = "0.6.19"
+var version = "0.6.20"
 
 func main() {
 	if err := run(); err != nil {
