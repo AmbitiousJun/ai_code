@@ -44,7 +44,7 @@ func New(root string) (*Service, error) {
 	if e := os.MkdirAll(filepath.Join(root, "reports"), 0700); e != nil {
 		return nil, e
 	}
-	s := &Service{root: root, theme: "light", NodePath: "node", DriverPath: filepath.Join("src", "browser-driver.js"), UIPath: "ui", Version: "0.6.21", drivers: map[int]*driver{}, frames: map[int]M{}}
+	s := &Service{root: root, theme: "light", NodePath: "node", DriverPath: filepath.Join("src", "browser-driver.js"), UIPath: "ui", Version: "0.7.0", drivers: map[int]*driver{}, frames: map[int]M{}}
 	var e error
 	s.lock, e = openDB(filepath.Join(root, "instance.sqlite"))
 	if e != nil {
@@ -498,7 +498,7 @@ func (s *Service) route(w http.ResponseWriter, r *http.Request, d M) (any, error
 	if reportRE.MatchString(p) {
 		file = filepath.Join(s.root, filepath.FromSlash(strings.TrimPrefix(p, "/")))
 	} else {
-		for _, allowed := range []string{"/", "/record.html", "/record.js", "/app.js", "/desktop.js", "/theme.js", "/style.css"} {
+		for _, allowed := range []string{"/", "/record.html", "/record.js", "/app.js", "/shell.js", "/desktop.js", "/theme.js", "/style.css"} {
 			if p == allowed {
 				name := strings.TrimPrefix(p, "/")
 				if name == "" {

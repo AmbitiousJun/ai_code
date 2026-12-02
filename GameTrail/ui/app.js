@@ -80,10 +80,13 @@ function config() {
     explore: $("explore").checked,
     exploreMode: $("exploreMode").value,
     ...Object.fromEntries(
-      ["waitSeconds", "quietSeconds", "pixelTimeout", "pixelSimilarity", "actions"].map((k) => [
-        k,
-        Number($(k).value),
-      ]),
+      [
+        "waitSeconds",
+        "quietSeconds",
+        "pixelTimeout",
+        "pixelSimilarity",
+        "actions",
+      ].map((k) => [k, Number($(k).value)]),
     ),
   };
 }
@@ -93,7 +96,8 @@ async function estimate() {
   try {
     const { total } = await api("/api/plan", config());
     if (n === estimateId)
-      $("estimate").textContent = "预计运行 " + total + " 次（含录入或发现阶段）";
+      $("estimate").textContent =
+        "预计运行 " + total + " 次（含录入或发现阶段）";
   } catch (e) {
     if (n === estimateId) $("estimate").textContent = e.message;
   }
@@ -104,8 +108,11 @@ function color(e) {
   return e.status === 200 ? "good" : "info";
 }
 const beijingTime = new Intl.DateTimeFormat("zh-CN", {
-  timeZone: "Asia/Shanghai", hourCycle: "h23",
-  hour: "2-digit", minute: "2-digit", second: "2-digit",
+  timeZone: "Asia/Shanghai",
+  hourCycle: "h23",
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
 });
 function render() {
   const f = $("filter").value,
@@ -143,10 +150,18 @@ function render() {
     );
     tr.lastElementChild.append(resourceLink(e.url), " " + (e.message || ""));
     if (e.diagnostic) {
-      const a = create("a"," 查看诊断图"); a.href = "/reports/"+currentId+"/"+e.diagnostic; a.target = "_blank"; tr.lastElementChild.append(a);
+      const a = create("a", " 查看诊断图");
+      a.href = "/reports/" + currentId + "/" + e.diagnostic;
+      a.target = "_blank";
+      tr.lastElementChild.append(a);
     }
     fragment.append(tr);
   }
+  const empty = $("eventsEmpty");
+  empty.hidden = fragment.childNodes.length > 0;
+  empty.querySelector("p").textContent = recent.length
+    ? "当前筛选下没有事件，可切换筛选查看。"
+    : "启动任务后，请求与探索事件会显示在这里。";
   $("events").replaceChildren(fragment);
 }
 let viewedReport = "";
@@ -179,10 +194,26 @@ async function report(id) {
   );
   for (const group of j.pathGroups || []) {
     const detail = create("details");
-    detail.append(create("summary", (j.primaryVariable || "环境") + "=" + group.value + " · " + group.paths.length + " 条探索记录"));
+    detail.append(
+      create(
+        "summary",
+        (j.primaryVariable || "环境") +
+          "=" +
+          group.value +
+          " · " +
+          group.paths.length +
+          " 条探索记录",
+      ),
+    );
     for (const p of group.paths) {
-      const legacy = p.status ? (p.status === "valid" ? "有效 · " : "无效 · ") : "";
-      detail.append(create("div", legacy + p.steps.map(s => s.name).join(" → ")));
+      const legacy = p.status
+        ? p.status === "valid"
+          ? "有效 · "
+          : "无效 · "
+        : "";
+      detail.append(
+        create("div", legacy + p.steps.map((s) => s.name).join(" → ")),
+      );
     }
     box.append(detail);
   }
@@ -196,7 +227,12 @@ async function report(id) {
         " · " +
         r.status +
         " · " +
-        (r.error || (r.replayedPaths === undefined ? "探索点击 " + r.clicks : "成功试播或重放 " + r.replayedPaths + " 条") + " / 子页面导航 " + r.frames),
+        (r.error ||
+          (r.replayedPaths === undefined
+            ? "探索点击 " + r.clicks
+            : "成功试播或重放 " + r.replayedPaths + " 条") +
+            " / 子页面导航 " +
+            r.frames),
     );
     if (r.screenshot) {
       const a = create("a", " 截图");
@@ -205,7 +241,11 @@ async function report(id) {
       p.append(a);
     }
     for (const d of r.diagnostics || []) {
-      const a = create("a"," 匹配诊断图"); a.href = root+d.file; a.target = "_blank"; a.title = d.message; p.append(a);
+      const a = create("a", " 匹配诊断图");
+      a.href = root + d.file;
+      a.target = "_blank";
+      a.title = d.message;
+      p.append(a);
     }
     box.append(p);
   }
@@ -227,11 +267,16 @@ function updateSelection() {
   $("selectAll").checked = count > 0 && count === total;
   $("selectAll").indeterminate = count > 0 && count < total;
   $("deleteReports").disabled = !count;
-  $("deleteReports").textContent = "删除所选报告" + (count ? "（" + count + "）" : "");
+  $("deleteReports").textContent =
+    "删除所选报告" + (count ? "（" + count + "）" : "");
 }
 async function removeSelected() {
-  const ids = reportBoxes().map(box => box.value);
-  if (!ids.length || !confirm("永久删除所选的 " + ids.length + " 份报告及其日志和截图？")) return;
+  const ids = reportBoxes().map((box) => box.value);
+  if (
+    !ids.length ||
+    !confirm("永久删除所选的 " + ids.length + " 份报告及其日志和截图？")
+  )
+    return;
   try {
     await api("/api/history/delete", { ids });
   } finally {
@@ -240,22 +285,29 @@ async function removeSelected() {
 }
 async function history() {
   const ids = await api("/api/history");
-  const checked = new Set(reportBoxes().map(box => box.value));
+  const checked = new Set(reportBoxes().map((box) => box.value));
   if (viewedReport && !ids.includes(viewedReport)) {
     viewedReport = "";
     $("report").replaceChildren();
   }
   $("history").replaceChildren();
   for (const id of ids) {
-    const iso = id.replace(/T(\d{2})-(\d{2})-(\d{2})-(\d{3})Z$/, "T$1:$2:$3.$4Z");
+    const iso = id.replace(
+      /T(\d{2})-(\d{2})-(\d{2})-(\d{3})Z$/,
+      "T$1:$2:$3.$4Z",
+    );
     const date = new Date(iso);
-    const label = Number.isNaN(date.getTime()) ? id : date.toLocaleString("zh-CN", {
-      timeZone: "Asia/Shanghai", hour12: false,
-    }) + " 北京时间";
+    const label = Number.isNaN(date.getTime())
+      ? id
+      : date.toLocaleString("zh-CN", {
+          timeZone: "Asia/Shanghai",
+          hour12: false,
+        }) + " 北京时间";
     const b = create("button", label);
     b.className = "secondary";
     b.onclick = () => report(id).catch(show);
-    const row = create("div"), box = create("input");
+    const row = create("div"),
+      box = create("input");
     row.className = "historyRow";
     box.type = "checkbox";
     box.setAttribute("aria-label", "选择 " + label);
@@ -266,18 +318,33 @@ async function history() {
   }
   $("reportTools").hidden = !ids.length;
   updateSelection();
-  if (!ids.length) $("history").textContent = "暂无已完成任务";
+  $("reportCount").textContent = ids.length;
+  $("reportEmpty").hidden = ids.length > 0;
   return ids;
 }
+let lastShownError = "";
+let connectionError = "";
 function show(e) {
   if ($("err")) $("err").textContent = e.message;
+  if (lastShownError === e.message) return;
+  lastShownError = e.message;
+  const alert = $("appError");
+  if (alert) {
+    alert.querySelector("span").textContent = e.message;
+    alert.querySelector("p").textContent = e.message;
+    alert.querySelector("details").open = false;
+    alert.hidden = false;
+    alert.querySelector("button").onclick = () => {
+      alert.hidden = true;
+    };
+  }
 }
 const previewCards = new Map();
 async function refreshFrame(card, key) {
   card.busy = true;
   let url;
   try {
-    const response = await fetch(key, {signal:card.controller.signal});
+    const response = await fetch(key, { signal: card.controller.signal });
     if (response.status !== 200) return;
     url = URL.createObjectURL(await response.blob());
     const img = new Image();
@@ -302,25 +369,48 @@ function updatePreview(job) {
   const running = job?.status === "running";
   $("preview").hidden = !running;
   const live = new Set();
-  if (running && $("preview").open && !document.hidden) {
+  if (
+    running &&
+    $("preview").open &&
+    !document.hidden &&
+    !$("workspaceView").hidden
+  ) {
     for (const instance of job.instances || []) {
       const key = "/api/preview?job=" + job.id + "&run=" + instance.run;
       live.add(key);
       let card = previewCards.get(key);
       if (!card) {
-        const el = create("figure"), caption = create("figcaption", "#" + instance.run + " · " + instance.title);
+        const el = create("figure"),
+          caption = create(
+            "figcaption",
+            "#" + instance.run + " · " + instance.title,
+          );
         const frame = create("div", "等待窗口画面…");
         caption.title = caption.textContent;
-        el.append(caption,frame);
+        el.append(caption, frame);
         $("screens").append(el);
-        card = {el,caption,frame,controller:new AbortController(),next:0};
-        previewCards.set(key,card);
+        card = {
+          el,
+          caption,
+          frame,
+          controller: new AbortController(),
+          next: 0,
+        };
+        previewCards.set(key, card);
       }
-      if (card.time) card.caption.textContent = "#" + instance.run + " · " + instance.title + " · 画面距今 " + Math.max(0,Math.floor((Date.now()-card.time)/1000)) + " 秒";
-      if (!card.busy && Date.now() >= card.next) refreshFrame(card,key);
+      if (card.time)
+        card.caption.textContent =
+          "#" +
+          instance.run +
+          " · " +
+          instance.title +
+          " · 画面距今 " +
+          Math.max(0, Math.floor((Date.now() - card.time) / 1000)) +
+          " 秒";
+      if (!card.busy && Date.now() >= card.next) refreshFrame(card, key);
     }
   }
-  for (const [key,card] of previewCards) {
+  for (const [key, card] of previewCards) {
     if (live.has(key)) continue;
     card.controller.abort();
     if (card.url) URL.revokeObjectURL(card.url);
@@ -332,9 +422,14 @@ let manualToken;
 function renderManual(job) {
   const m = job?.manual;
   $("manual").hidden = !m;
-  if (!m) { manualToken = null; return; }
+  if (!m) {
+    manualToken = null;
+    return;
+  }
   $("manualTitle").textContent = job.paths.groupLabel + " · 手动录入";
-  $("manualNote").textContent = m.note || "可先在下方实时预览中观察游戏。点击“录入当前画面”接管当前游戏，也可跳过此游戏。";
+  $("manualNote").textContent =
+    m.note ||
+    "可先在下方实时预览中观察游戏。点击“录入当前画面”接管当前游戏，也可跳过此游戏。";
   if (manualToken === m.token) return;
   manualToken = m.token;
   const controls = $("manualControls");
@@ -345,18 +440,35 @@ function renderManual(job) {
       if (action === "record" || action === "reopen") {
         await window.gameTrailDesktopReady;
         if (window.GameTrailDesktop) {
-          try { await window.GameTrailDesktop.open("/record.html#" + (m.session || m.token)); }
-          catch (error) { show(error); return; }
+          try {
+            await window.GameTrailDesktop.open(
+              "/record.html#" + (m.session || m.token),
+            );
+          } catch (error) {
+            show(error);
+            return;
+          }
         } else {
-          const windowRef = window.open("/record.html#" + (m.session || m.token), "GameTrailRecorder", "popup,width=1060,height=760");
-          if (!windowRef) { show(Error("请允许本站打开录制窗口")); return; }
+          const windowRef = window.open(
+            "/record.html#" + (m.session || m.token),
+            "GameTrailRecorder",
+            "popup,width=1060,height=760",
+          );
+          if (!windowRef) {
+            show(Error("请允许本站打开录制窗口"));
+            return;
+          }
           windowRef.focus();
         }
         if (action === "reopen") return;
       }
       for (const el of controls.children) el.disabled = true;
-      try { await api("/api/manual", {token:m.token, action, index}); }
-      catch (e) { manualToken = null; show(e); }
+      try {
+        await api("/api/manual", { token: m.token, action, index });
+      } catch (e) {
+        manualToken = null;
+        show(e);
+      }
     };
     controls.append(b);
   }
@@ -364,29 +476,44 @@ function renderManual(job) {
   if (m.session) button("打开录制窗口", "reopen");
   if (m.allowed.includes("rerecord")) button("从入口重新录制", "rerecord");
   if (m.allowed.includes("reset")) button("重新预览入口", "reset");
-  if (m.allowed.includes("trial")) m.paths.forEach((name,i) => button("从入口试播 · " + name, "trial", i));
+  if (m.allowed.includes("trial"))
+    m.paths.forEach((name, i) => button("从入口试播 · " + name, "trial", i));
   if (m.allowed.includes("finish")) button("结束录制并验证", "finish");
   if (m.allowed.includes("discard")) button("放弃这条路径", "discard");
-  if (m.allowed.includes("done")) button(m.paths.length ? "录入完毕，继续" : "跳过此游戏", "done");
+  if (m.allowed.includes("done"))
+    button(m.paths.length ? "录入完毕，继续" : "跳过此游戏", "done");
 }
 let replayViewKey = "";
 async function editRerun(task) {
-  const saved = await api("/api/replays/config?id=" + encodeURIComponent(task.id));
-  const dialog = $("rerunDialog"), fields = $("rerunFields");
+  const saved = await api(
+    "/api/replays/config?id=" + encodeURIComponent(task.id),
+  );
+  const dialog = $("rerunDialog"),
+    fields = $("rerunFields");
   fields.replaceChildren();
   $("rerunName").textContent = task.name;
-  $("rerunHint").textContent = (saved.primaryVariable
-    ? "按 " + saved.primaryVariable + " 复用已录路径。"
-    : "按原变量组合和机型复用已录路径。") + "没有对应路径的环境只加载入口。开始后将重置此任务的进度。";
+  $("rerunHint").textContent =
+    (saved.primaryVariable
+      ? "按 " + saved.primaryVariable + " 复用已录路径。"
+      : "按原变量组合和机型复用已录路径。") +
+    "没有对应路径的环境只加载入口。开始后将重置此任务的进度。";
   $("rerunError").textContent = "";
   $("rerecord").hidden = !(saved.manual && saved.primaryVariable);
   const choices = $("rerecordChoices");
   choices.replaceChildren();
   function renderGroups(input) {
-    const selected = new Set([...choices.querySelectorAll(":checked")].map(box => box.value));
+    const selected = new Set(
+      [...choices.querySelectorAll(":checked")].map((box) => box.value),
+    );
     choices.replaceChildren();
-    for (const value of new Set(input.value.split("\n").map(s => s.trim()).filter(Boolean))) {
-      const label = create("label"), box = create("input");
+    for (const value of new Set(
+      input.value
+        .split("\n")
+        .map((s) => s.trim())
+        .filter(Boolean),
+    )) {
+      const label = create("label"),
+        box = create("input");
       box.type = "checkbox";
       box.value = value;
       box.checked = selected.has(value);
@@ -394,10 +521,16 @@ async function editRerun(task) {
       choices.append(label);
     }
   }
-  const keys = new Set([...saved.template.matchAll(/\{([\w-]+)\}/g)].map(match => match[1]));
-  for (const key of new Set([...(saved.variableOrder ?? Object.keys(saved.variables)), ...keys])) {
+  const keys = new Set(
+    [...saved.template.matchAll(/\{([\w-]+)\}/g)].map((match) => match[1]),
+  );
+  for (const key of new Set([
+    ...(saved.variableOrder ?? Object.keys(saved.variables)),
+    ...keys,
+  ])) {
     if (!keys.has(key)) continue;
-    const label = create("label", key), input = create("textarea");
+    const label = create("label", key),
+      input = create("textarea");
     input.name = key;
     input.rows = 3;
     input.required = true;
@@ -410,17 +543,29 @@ async function editRerun(task) {
     }
   }
   $("rerunCancel").onclick = () => dialog.close();
-  $("rerunForm").onsubmit = async event => {
+  $("rerunForm").onsubmit = async (event) => {
     event.preventDefault();
-    const variables = {...saved.variables};
+    const variables = { ...saved.variables };
     for (const field of fields.querySelectorAll("textarea")) {
       if (field.value !== saved.variables[field.name].join("\n"))
-        variables[field.name] = field.value.split("\n").map(value => value.trim()).filter(Boolean);
+        variables[field.name] = field.value
+          .split("\n")
+          .map((value) => value.trim())
+          .filter(Boolean);
     }
     $("rerunStart").disabled = true;
     try {
-      await api("/api/replays/start", {id:task.id, mode:"all", variables, rerecord:[...choices.querySelectorAll(":checked")].map(box => box.value), replayConcurrency:replayConcurrency()});
+      await api("/api/replays/start", {
+        id: task.id,
+        mode: "all",
+        variables,
+        rerecord: [...choices.querySelectorAll(":checked")].map(
+          (box) => box.value,
+        ),
+        replayConcurrency: replayConcurrency(),
+      });
       replayViewKey = "";
+      window.gameTrailShowView("workspace");
       dialog.close();
     } catch (e) {
       $("rerunError").textContent = e.message;
@@ -432,20 +577,27 @@ async function editRerun(task) {
 }
 const replayBoxes = () => [...$("replays").querySelectorAll("input:enabled")];
 function replaySelection() {
-  const boxes = replayBoxes(), count = boxes.filter(box => box.checked).length;
+  const boxes = replayBoxes(),
+    count = boxes.filter((box) => box.checked).length;
   $("allReplays").checked = count > 0 && count === boxes.length;
   $("allReplays").indeterminate = count > 0 && count < boxes.length;
   $("deleteReplays").disabled = !count;
 }
 async function refreshReplays(job) {
   const tasks = await api("/api/replays");
-  const checked = new Set(replayBoxes().filter(box => box.checked).map(box => box.value));
+  const checked = new Set(
+    replayBoxes()
+      .filter((box) => box.checked)
+      .map((box) => box.value),
+  );
   const list = $("replays");
   list.replaceChildren();
   $("replayTools").hidden = !tasks.length;
-  if (!tasks.length) list.textContent = "暂无已保存的重放任务";
+  $("replayCount").textContent = tasks.length;
+  $("replayEmpty").hidden = tasks.length > 0;
   for (const task of tasks) {
-    const row = create("div"), box = create("input");
+    const row = create("div"),
+      box = create("input");
     row.className = "historyRow replayRow";
     box.type = "checkbox";
     box.value = task.id;
@@ -453,8 +605,16 @@ async function refreshReplays(job) {
     const running = job?.status === "running";
     box.disabled = running && job.replayId === task.id;
     box.checked = !box.disabled && checked.has(task.id);
-    const progress = task.rowIndex === task.total ? "已全部重放" :
-      "下次从环境 " + (task.rowIndex+1) + " / " + task.total + " 的路径 " + (task.pathIndex+1) + " 开始";
+    const progress =
+      task.rowIndex === task.total
+        ? "已全部重放"
+        : "下次从环境 " +
+          (task.rowIndex + 1) +
+          " / " +
+          task.total +
+          " 的路径 " +
+          (task.pathIndex + 1) +
+          " 开始";
     row.append(box, create("span", task.name + " · " + progress));
     function button(label, disabled, action) {
       const el = create("button", label);
@@ -463,16 +623,29 @@ async function refreshReplays(job) {
       el.onclick = () => action().catch(show);
       row.append(el);
     }
-    for (const [mode,label] of [["continue","继续重放"],["all","全量重跑"]]) {
-      button(label, running || (mode === "continue" && task.rowIndex === task.total), async () => {
-        if (mode === "all") return editRerun(task);
-        await api("/api/replays/start", {id:task.id, mode, replayConcurrency:replayConcurrency()});
-        replayViewKey = "";
-      });
+    for (const [mode, label] of [
+      ["continue", "继续重放"],
+      ["all", "全量重跑"],
+    ]) {
+      button(
+        label,
+        running || (mode === "continue" && task.rowIndex === task.total),
+        async () => {
+          if (mode === "all") return editRerun(task);
+          await api("/api/replays/start", {
+            id: task.id,
+            mode,
+            replayConcurrency: replayConcurrency(),
+          });
+          replayViewKey = "";
+          window.gameTrailShowView("workspace");
+        },
+      );
     }
     button("重命名", false, async () => {
       const name = prompt("重放任务名称", task.name);
-      if (name !== null) await api("/api/replays/rename", {id:task.id, name});
+      if (name !== null)
+        await api("/api/replays/rename", { id: task.id, name });
     });
     list.append(row);
   }
@@ -482,8 +655,13 @@ let cacheReady = false;
 let cacheBusy = false;
 let cacheRevision = 0;
 function renderCache(c) {
-  const usage = (c.bytes / 1048576).toFixed(1) +
-    " MiB / " + (c.cap / 1073741824).toFixed(2) + " GiB · " + c.entries + " 个文件";
+  const usage =
+    (c.bytes / 1048576).toFixed(1) +
+    " MiB / " +
+    (c.cap / 1073741824).toFixed(2) +
+    " GiB · " +
+    c.entries +
+    " 个文件";
   if ($("usage").textContent !== usage) $("usage").textContent = usage;
   if (!cacheReady) {
     $("cap").value = c.cap / 1073741824;
@@ -521,8 +699,22 @@ async function updateCache(button, label, data) {
 async function poll() {
   try {
     const revision = cacheRevision;
-    const { job: j, cache: c, replayRevision } = await api("/api/state?compact=1&after=" + seq);
+    const {
+      job: j,
+      cache: c,
+      replayRevision,
+    } = await api("/api/state?compact=1&after=" + seq);
     if (!$("status")) return;
+    if (document.documentElement.dataset.connection === "offline") {
+      if (lastShownError === connectionError) {
+        $("appError").hidden = true;
+        lastShownError = "";
+        if ($("err").textContent === connectionError) $("err").textContent = "";
+      }
+      connectionError = "";
+    }
+    $("connectionStatus").textContent = "本地服务已连接";
+    document.documentElement.dataset.connection = "online";
     if (!cacheBusy && revision === cacheRevision) renderCache(c);
     const key = replayRevision + "/" + (j?.status ?? "");
     if (key !== replayViewKey) {
@@ -548,7 +740,15 @@ async function poll() {
       $("errors").textContent = j.errors;
       $("hits").textContent = j.cacheHits;
       $("active").textContent = j.active || "本次运行已结束";
-      $("paths").textContent = j.paths ? j.paths.groupLabel + " · " + j.paths.phaseLabel + " · 已记录 " + j.paths.count + " 条路径" + (j.paths.activity ? " · " + j.paths.activity : "") : "";
+      $("paths").textContent = j.paths
+        ? j.paths.groupLabel +
+          " · " +
+          j.paths.phaseLabel +
+          " · 已记录 " +
+          j.paths.count +
+          " 条路径" +
+          (j.paths.activity ? " · " + j.paths.activity : "")
+        : "";
       $("status").textContent = {
         running: "运行中",
         complete: "已完成",
@@ -558,7 +758,10 @@ async function poll() {
       $("progress").max = j.total;
       $("progress").value = j.done;
       const track = $("progress").parentElement;
-      track.style.setProperty("--done", Math.min(100, 100 * j.done / Math.max(1, j.total)) + "%");
+      track.style.setProperty(
+        "--done",
+        Math.min(100, (100 * j.done) / Math.max(1, j.total)) + "%",
+      );
       track.classList.toggle("running", j.status === "running");
       $("stop").disabled = j.status !== "running";
       $("start").disabled = j.status === "running";
@@ -569,6 +772,9 @@ async function poll() {
       lastStatus = j.status;
     }
   } catch (e) {
+    $("connectionStatus").textContent = "本地服务连接中断";
+    document.documentElement.dataset.connection = "offline";
+    connectionError = e.message;
     show(e);
   } finally {
     if ($("status")) setTimeout(poll, 600);
@@ -596,8 +802,26 @@ function themedSelect(select) {
     menu.hidden = true;
     trigger.setAttribute("aria-expanded", "false");
   }
+  function position() {
+    const rect = trigger.getBoundingClientRect();
+    menu.style.width =
+      Math.min(Math.max(rect.width, 180), innerWidth - 16) + "px";
+    const below = innerHeight - rect.bottom - 8;
+    const above = rect.top - 8;
+    const useAbove = below < Math.min(menu.scrollHeight, 150) && above > below;
+    menu.style.maxHeight =
+      Math.max(40, Math.min(300, useAbove ? above - 4 : below - 4)) + "px";
+    menu.style.left =
+      Math.max(8, Math.min(rect.left, innerWidth - menu.offsetWidth - 8)) +
+      "px";
+    menu.style.top =
+      (useAbove
+        ? Math.max(8, rect.top - menu.offsetHeight - 4)
+        : rect.bottom + 4) + "px";
+  }
   function open() {
     menu.hidden = false;
+    position();
     trigger.setAttribute("aria-expanded", "true");
     menu.children[select.selectedIndex].focus();
   }
@@ -605,7 +829,11 @@ function themedSelect(select) {
     trigger.textContent = select.selectedOptions[0].text;
     trigger.setAttribute("aria-label", label + "，" + trigger.textContent);
     Array.from(menu.children).forEach((item, index) =>
-      item.setAttribute("aria-selected", String(index === select.selectedIndex)));
+      item.setAttribute(
+        "aria-selected",
+        String(index === select.selectedIndex),
+      ),
+    );
   }
   for (const option of select.options) {
     const item = document.createElement("button");
@@ -615,8 +843,8 @@ function themedSelect(select) {
     item.textContent = option.text;
     item.onclick = () => {
       select.value = option.value;
-      select.dispatchEvent(new Event("input", {bubbles:true}));
-      select.dispatchEvent(new Event("change", {bubbles:true}));
+      select.dispatchEvent(new Event("input", { bubbles: true }));
+      select.dispatchEvent(new Event("change", { bubbles: true }));
       close();
       trigger.focus();
     };
@@ -625,22 +853,47 @@ function themedSelect(select) {
   select.addEventListener("change", sync);
   select.addEventListener("input", sync);
   sync();
-  trigger.onclick = () => menu.hidden ? open() : close();
-  wrap.onkeydown = e => {
+  trigger.onclick = () => (menu.hidden ? open() : close());
+  window.addEventListener("resize", close);
+  document.addEventListener(
+    "scroll",
+    (event) => {
+      if (!menu.contains(event.target)) close();
+    },
+    true,
+  );
+  document.addEventListener("gametrail:viewchange", close);
+  wrap.onkeydown = (e) => {
     if (e.key === "Escape" && !menu.hidden) {
+      e.preventDefault();
       close();
       trigger.focus();
-    } else if (["ArrowDown","ArrowUp","Home","End"].includes(e.key)) {
+    } else if (["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) {
       e.preventDefault();
-      if (menu.hidden) return open();
-      const items = Array.from(menu.children), current = items.indexOf(document.activeElement);
-      const index = e.key === "Home" ? 0 : e.key === "End" ? items.length - 1 :
-        (current + (e.key === "ArrowUp" ? -1 : 1) + items.length) % items.length;
+      if (menu.hidden) {
+        open();
+        if (e.key === "Home") menu.firstElementChild.focus();
+        if (e.key === "End") menu.lastElementChild.focus();
+        return;
+      }
+      const items = Array.from(menu.children),
+        current = items.indexOf(document.activeElement);
+      const index =
+        e.key === "Home"
+          ? 0
+          : e.key === "End"
+            ? items.length - 1
+            : (current + (e.key === "ArrowUp" ? -1 : 1) + items.length) %
+              items.length;
       items[index].focus();
     }
   };
-  wrap.onfocusout = e => { if (!wrap.contains(e.relatedTarget)) close(); };
-  document.addEventListener("pointerdown", e => { if (!wrap.contains(e.target)) close(); });
+  wrap.onfocusout = (e) => {
+    if (!wrap.contains(e.relatedTarget)) close();
+  };
+  document.addEventListener("pointerdown", (e) => {
+    if (!wrap.contains(e.target)) close();
+  });
 }
 
 async function init() {
@@ -650,13 +903,18 @@ async function init() {
   $("theme").onchange = async () => {
     const theme = $("theme").value;
     applyTheme(theme);
-    localStorage.setItem("gametrail-theme",theme);
-    try { await api("/api/theme",{theme}); } catch (error) { show(error); }
+    localStorage.setItem("gametrail-theme", theme);
+    try {
+      await api("/api/theme", { theme });
+    } catch (error) {
+      show(error);
+    }
   };
   $("version").textContent = "v" + data.version;
   $("history").onchange = updateSelection;
   $("selectAll").onchange = () => {
-    for (const box of $("history").querySelectorAll("input")) box.checked = $("selectAll").checked;
+    for (const box of $("history").querySelectorAll("input"))
+      box.checked = $("selectAll").checked;
     updateSelection();
   };
   $("deleteReports").onclick = () => removeSelected().catch(show);
@@ -666,24 +924,45 @@ async function init() {
     replaySelection();
   };
   $("deleteReplays").onclick = async () => {
-    const ids = replayBoxes().filter(box => box.checked).map(box => box.value);
-    if (ids.length && confirm("删除所选的 " + ids.length + " 个重放任务？历史报告会保留。")) {
-      try { await api("/api/replays/delete", {ids}); } catch (e) { show(e); }
+    const ids = replayBoxes()
+      .filter((box) => box.checked)
+      .map((box) => box.value);
+    if (
+      ids.length &&
+      confirm("删除所选的 " + ids.length + " 个重放任务？历史报告会保留。")
+    ) {
+      try {
+        await api("/api/replays/delete", { ids });
+      } catch (e) {
+        show(e);
+      }
     }
   };
   presets = data.presets;
   const s = data.settings;
-  for (const k of ["template", "waitSeconds", "quietSeconds", "pixelTimeout", "pixelSimilarity", "actions"])
+  for (const k of [
+    "template",
+    "waitSeconds",
+    "quietSeconds",
+    "pixelTimeout",
+    "pixelSimilarity",
+    "actions",
+  ])
     $(k).value = s[k] ?? (k === "quietSeconds" ? 1 : "");
-  $("variables").value = [...new Set([...(s.variableOrder ?? []), ...Object.keys(s.variables)])]
-    .filter(k => Object.hasOwn(s.variables,k)).map(k => k + "=" + s.variables[k].join(","))
+  $("variables").value = [
+    ...new Set([...(s.variableOrder ?? []), ...Object.keys(s.variables)]),
+  ]
+    .filter((k) => Object.hasOwn(s.variables, k))
+    .map((k) => k + "=" + s.variables[k].join(","))
     .join("\n");
-  $("primaryVariable").value = s.primaryVariable ?? (s.template.includes("{gameId}") ? "gameId" : "");
+  $("primaryVariable").value =
+    s.primaryVariable ?? (s.template.includes("{gameId}") ? "gameId" : "");
   $("custom").value = JSON.stringify(s.custom, null, 2);
   $("explore").checked = s.explore;
   $("exploreMode").value = s.exploreMode || "manual";
   $("replayConcurrency").value = s.replayConcurrency ?? "";
-  for (const select of document.querySelectorAll("select")) themedSelect(select);
+  for (const select of document.querySelectorAll("select"))
+    themedSelect(select);
   devices(s.selected);
   $("custom").onchange = () => {
     try {
@@ -712,7 +991,8 @@ async function init() {
     updateCache($("save"), "保存中…", {
       cap: Math.round($("cap").valueAsNumber * 1073741824),
     });
-  $("clear").onclick = () => updateCache($("clear"), "清空中…", { clear: true });
+  $("clear").onclick = () =>
+    updateCache($("clear"), "清空中…", { clear: true });
   $("filter").onchange = render;
   await estimate();
   await history();
