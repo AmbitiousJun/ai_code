@@ -714,16 +714,6 @@ async function init() {
     });
   $("clear").onclick = () => updateCache($("clear"), "清空中…", { clear: true });
   $("filter").onchange = render;
-  $("quit").onclick = async () => {
-    try {
-      await api("/api/quit", {});
-      document.body.replaceChildren(
-        create("main", "GameTrail 已退出，可以关闭此页。"),
-      );
-    } catch (e) {
-      show(e);
-    }
-  };
   await estimate();
   await history();
   await poll();
