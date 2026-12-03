@@ -25,7 +25,7 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/events"
 )
 
-var version = "0.7.2"
+var version = "0.7.3"
 
 func main() {
 	if err := run(); err != nil {

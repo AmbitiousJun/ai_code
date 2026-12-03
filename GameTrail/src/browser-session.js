@@ -6,12 +6,60 @@ const {locatePixels,scanPixels,gameArea} = require('./pixel-button');
 const {captureMatchFrame} = require('./preview');
 const {abortable} = require('./browser-lifecycle');
 async function flushRecordingGestures(page,signal) {
-  const results=await abortable(()=>Promise.allSettled(page.frames().map(frame=>frame.evaluate(async()=>{
-    await window.__gtManual?.flushRecordingGesture();
-  }))),signal);
-  const failed=results.find(result=>result.status==='rejected');
-  if (failed) throw failed.reason;
-  signal.throwIfAborted();
+  const main=page.mainFrame(),revisions=new Map();
+  let changed=0,mainChanged=false,wake,lastNavigationError;
+  const attached=frame=>{changed++;revisions.set(frame,(revisions.get(frame)||0)+1);wake?.();};
+  const navigated=frame=>{if(frame===main)mainChanged=true;attached(frame);};
+  const check=()=>{
+    signal.throwIfAborted();
+    if(page.isClosed())throw Error('录制页面已关闭');
+    if(mainChanged)throw Error('录制主页面已导航，请重新框选');
+  };
+  // Recorder exceptions cross the evaluation boundary as data, so even a
+  // recorder error mentioning navigation cannot be mistaken for a lost context.
+  const flush=async()=>{
+    try {await window.__gtManual?.flushRecordingGesture();}
+    catch(error){return {error:{message:String(error?.message||error),name:error?.name}};}
+  };
+  const navigationError=error=>/^(?:frame|page)\.evaluate: (?:Execution context was destroyed, most likely because of a navigation\.?|Frame was detached)$/.test(error?.message);
+  page.on('frameattached',attached);page.on('framenavigated',navigated);page.on('framedetached',attached);
+  try {
+    for(let attempt=0;attempt<3;attempt++) {
+      check();
+      const epoch=changed,frames=page.frames(),versions=frames.map(frame=>revisions.get(frame)||0);
+      const results=await abortable(()=>Promise.allSettled(frames.map(frame=>frame.evaluate(flush))),signal);
+      // Deliver already queued frame lifecycle events before classifying errors
+      // or declaring this snapshot complete (including newly attached frames).
+      await abortable(()=>new Promise(setImmediate),signal);check();
+      for(const result of results) {
+        if(result.status==='fulfilled'&&result.value?.error)
+          throw Object.assign(Error(result.value.error.message),{name:result.value.error.name||'Error'});
+      }
+      const failures=results.flatMap((result,index)=>result.status==='rejected'?[{frame:frames[index],version:versions[index],error:result.reason}]:[]);
+      const fatal=failures.find(({frame,error})=>frame===main||!navigationError(error));
+      if(fatal)throw fatal.error;
+      const hasEvidence=({frame,version})=>frame.isDetached()||(revisions.get(frame)||0)>version;
+      if(failures.length) {
+        // A context rejection can arrive before its navigation event. Wait only
+        // for that evidence, under a fixed deadline and the generation signal.
+        const deadline=Date.now()+250;
+        while(!failures.every(hasEvidence)&&Date.now()<deadline) {
+          let timer;
+          try {await abortable(()=>new Promise(resolve=>{wake=resolve;timer=setTimeout(resolve,Math.max(1,deadline-Date.now()));}),signal);}
+          finally {clearTimeout(timer);wake=undefined;}
+          check();
+        }
+        const unexplained=failures.find(failure=>!hasEvidence(failure));
+        if(unexplained)throw unexplained.error;
+        lastNavigationError=failures[0].error;
+      } else if(changed===epoch&&frames.length===page.frames().length&&frames.every(frame=>page.frames().includes(frame)))return;
+      // Re-flush every current document: successful peers may have navigated,
+      // and replacement/new child frames were absent from the first snapshot.
+    }
+    throw lastNavigationError||Error('子页面持续导航，无法完成录制，请重新框选');
+  } finally {
+    page.off('frameattached',attached);page.off('framenavigated',navigated);page.off('framedetached',attached);
+  }
 }
 async function pixelTargetBounds(page, step, lang) {
   if (step?.kind !== 'CocosTouch' || !step.pixels) return;
