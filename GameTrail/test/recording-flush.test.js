@@ -1,6 +1,7 @@
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const vm=require('node:vm');
+const {EventEmitter}=require('node:events');
 const {installManualActions}=require('../src/manual-actions');
 const turn=()=>new Promise(resolve=>setImmediate(resolve));
 const deferred=()=>{let resolve;const promise=new Promise(done=>{resolve=done;});return {promise,resolve};};
@@ -79,13 +80,14 @@ function sessionFixture(t,frames) {
   const {BrowserSession}=require(file);t.after(()=>{delete require.cache[file];});
   // Complete the pre-capture boundary by default; each supplied frame controls
   // its post-input flush. A separate test below exercises the first boundary.
-  const wrapped=frames.map(frame=>{let calls=0;return {evaluate:fn=>++calls===1?Promise.resolve():frame.evaluate(fn)};});
-  const events=[],controller=new AbortController(),page={frames:()=>wrapped};
+  const wrapped=frames.map(frame=>{let calls=0;return {isDetached:()=>false,evaluate:fn=>++calls===1?Promise.resolve():frame.evaluate(fn)};});
+  const events=[],controller=new AbortController(),page=Object.assign(new EventEmitter(),{frames:()=>wrapped,mainFrame:()=>wrapped[0],isClosed:()=>false});
   const session=new BrowserSession({device:{},vars:{}},{pixelSimilarity:94},null,event=>events.push(event));
   session.page=page;session.paused=true;
   const state={page,signal:controller.signal,emit:event=>events.push(event)};
-  return {session,events,controller,run:()=>session.callCurrent('pixels',{template:{}},state)};
+  return {session,page,events,controller,run:()=>session.callCurrent('pixels',{template:{}},state)};
 }
+async function captureStarted(h) {for(let i=0;i<10&&!h.session.pixelCapture;i++)await turn();assert.ok(h.session.pixelCapture);}
 
 test('pixels waits for all frames, including reports pending in a child frame, then emits one step',async t=>{
   const main=deferred(),child=deferred();let h;
@@ -102,7 +104,7 @@ test('pixels waits for all frames, including reports pending in a child frame, t
 test('frame failure waits for other reports before clearing capture and restores pause without committing',async t=>{
   const child=deferred();const h=sessionFixture(t,[{evaluate:async()=>{throw Error('context destroyed');}},{evaluate:()=>child.promise}]);
   const operation=h.run(),rejected=assert.rejects(operation,/context destroyed/);
-  await turn();assert.ok(h.session.pixelCapture);assert.equal(h.events.length,0);
+  await captureStarted(h);assert.equal(h.events.length,0);
   child.resolve();await rejected;
   assert.equal(h.session.pixelCapture,null);assert.equal(h.session.paused,true);assert.equal(h.events.length,0);
 });
@@ -110,7 +112,7 @@ test('frame failure waits for other reports before clearing capture and restores
 test('cancellation clears capture and restores pause while a frame flush remains pending',async t=>{
   const child=deferred();const h=sessionFixture(t,[{evaluate:()=>child.promise}]);
   const operation=h.run(),rejected=assert.rejects(operation,/stopped/);
-  await turn();h.controller.abort(Error('stopped'));await rejected;
+  await captureStarted(h);h.controller.abort(Error('stopped'));await rejected;
   assert.equal(h.session.pixelCapture,null);assert.equal(h.session.paused,true);assert.equal(h.events.length,0);
   child.resolve();await turn();assert.equal(h.events.length,0);
 });
@@ -122,14 +124,119 @@ test('unrelated frames without a recorder do not make pixel capture fail',async 
 
 test('the preceding ordinary report drains before pixel capture is enabled',async t=>{
   const pending=deferred(),h=sessionFixture(t,[]);let calls=0;
-  h.session.page.frames=()=>[{evaluate:async()=>{
+  const frame={evaluate:async()=>{
     if (++calls===1) {
       assert.equal(h.session.pixelCapture,undefined);await pending.promise;
       h.events.push({kind:'recordStep',step:{kind:'CocosTouch',name:'previous'}});
     } else h.session.pixelCapture.bindings.push({kind:'CocosTouch',name:'selected'});
-  }}];
+  }};
+  h.session.page.frames=()=>[frame];
   const operation=h.run();await turn();assert.equal(h.session.pixelCapture,undefined);
   pending.resolve();await operation;
   assert.deepEqual(h.events.map(event=>event.step.name),['previous','selected']);
   assert.ok(h.events[1].step.pixels);
+});
+
+const lostContext=()=>Error('frame.evaluate: Execution context was destroyed, most likely because of a navigation');
+function assertReleased(h) {
+  assert.equal(h.session.pixelCapture,null);
+  for(const event of ['frameattached','framenavigated','framedetached'])assert.equal(h.page.listenerCount(event),0,event);
+}
+
+test('a navigation rejection waits for its later lifecycle evidence and rechecks the new document',async t=>{
+  let h,calls=0;
+  h=sessionFixture(t,[{evaluate:async()=>{}},{evaluate:async()=>{
+    if(++calls===1){setTimeout(()=>h.page.emit('framenavigated',h.page.frames()[1]),20);throw lostContext();}
+    h.session.pixelCapture.bindings.push({kind:'CocosTouch',name:'selected'});
+  }}]);
+  const result=await h.run();assert.equal(calls,2);assert.equal(result.step.name,'selected');assert.equal(h.events.length,1);assertReleased(h);
+});
+
+test('a detached child is replaced, and its new recorder report drains before committing',async t=>{
+  let h,calls=0;const report=deferred();
+  h=sessionFixture(t,[{evaluate:async()=>{}},{evaluate:async()=>{
+    calls++;const frames=h.page.frames(),old=frames.pop();old.isDetached=()=>true;
+    h.page.emit('framedetached',old);
+    const replacement={isDetached:()=>false,evaluate:async()=>{
+      await report.promise;h.session.pixelCapture.bindings.push({kind:'CocosTouch',name:'replacement'});
+    }};
+    frames.push(replacement);h.page.emit('frameattached',replacement);
+    throw Error('frame.evaluate: Frame was detached');
+  }}]);
+  const operation=h.run();await turn();await turn();assert.equal(h.events.length,0);assert.ok(h.session.pixelCapture);
+  report.resolve();const result=await operation;
+  assert.equal(calls,1);assert.equal(result.step.name,'replacement');assert.equal(h.events.length,1);assertReleased(h);
+});
+
+test('a navigation-shaped transport error without lifecycle evidence still fails',async t=>{
+  const h=sessionFixture(t,[{evaluate:async()=>{}},{evaluate:async()=>{throw lostContext();}}]);
+  await assert.rejects(h.run(),/Execution context was destroyed/);
+  assert.equal(h.events.length,0);assert.equal(h.session.paused,true);assertReleased(h);
+});
+
+for(const message of [lostContext().message,'录制手势尚未完成，请重新框选'])
+  test('a recorder exception remains fatal during navigation: '+message,async t=>{
+    let h;
+    h=sessionFixture(t,[{evaluate:async()=>{}},{evaluate:async()=>{
+      h.page.emit('framenavigated',h.page.frames()[1]);return {error:{message,name:'Error'}};
+    }}]);
+    await assert.rejects(h.run(),error=>error.message===message);
+    assert.equal(h.events.length,0);assert.equal(h.session.paused,true);assertReleased(h);
+  });
+
+test('continuous child navigation is bounded to three flush rounds',async t=>{
+  let h,calls=0;
+  h=sessionFixture(t,[{evaluate:async()=>{}},{evaluate:async()=>{
+    calls++;h.page.emit('framenavigated',h.page.frames()[1]);throw lostContext();
+  }}]);
+  await assert.rejects(h.run(),/Execution context was destroyed/);assert.equal(calls,3);
+  assert.equal(h.events.length,0);assertReleased(h);
+});
+
+test('cancellation during navigation evidence wait releases all lifecycle listeners',async t=>{
+  let h;
+  h=sessionFixture(t,[{evaluate:async()=>{}},{evaluate:async()=>{setTimeout(()=>h.controller.abort(Error('stopped')),20);throw lostContext();}}]);
+  await assert.rejects(h.run(),/stopped/);assert.equal(h.events.length,0);assertReleased(h);
+});
+
+for(const closed of [false,true])test((closed?'page close':'driver failure')+' remains fatal during child navigation',async t=>{
+  let h;
+  h=sessionFixture(t,[{evaluate:async()=>{}},{evaluate:async()=>{
+    h.page.emit('framenavigated',h.page.frames()[1]);
+    if(closed)h.page.isClosed=()=>true;
+    throw closed?lostContext():Error('frame.evaluate: Target page, context or browser has been closed');
+  }}]);
+  await assert.rejects(h.run(),closed?/页面已关闭/:/Target page, context or browser has been closed/);
+  assert.equal(h.events.length,0);assertReleased(h);
+});
+
+test('main document navigation never commits the pixel input',async t=>{
+  let h;
+  h=sessionFixture(t,[{evaluate:async()=>{h.page.emit('framenavigated',h.page.mainFrame());}}]);
+  await assert.rejects(h.run(),/主页面已导航/);assert.equal(h.events.length,0);assertReleased(h);
+});
+
+test('a child attached during an otherwise successful flush must drain its report too',async t=>{
+  let h,attached=false;const report=deferred();
+  h=sessionFixture(t,[{evaluate:async()=>{
+    if(attached)return;attached=true;
+    const child={isDetached:()=>false,evaluate:async()=>{
+      await report.promise;h.session.pixelCapture.bindings.push({kind:'CocosTouch',name:'new child'});
+    }};
+    h.page.frames().push(child);h.page.emit('frameattached',child);
+  }}]);
+  const operation=h.run();await captureStarted(h);await turn();await turn();
+  assert.equal(h.events.length,0);report.resolve();const result=await operation;
+  assert.equal(result.step.name,'new child');assert.equal(h.events.length,1);assertReleased(h);
+});
+
+test('the production evaluation wrapper transports a recorder exception separately from lost contexts',async t=>{
+  let h;
+  const message=lostContext().message;
+  h=sessionFixture(t,[{evaluate:async()=>{}},{evaluate:fn=>{
+    h.page.emit('framenavigated',h.page.frames()[1]);
+    return vm.runInNewContext('('+fn.toString()+')()',{window:{__gtManual:{flushRecordingGesture(){throw Error(message);}}}});
+  }}]);
+  await assert.rejects(h.run(),error=>error.message===message);
+  assert.equal(h.events.length,0);assertReleased(h);
 });

@@ -21,7 +21,7 @@ const game=`<style>*{margin:0}</style><canvas width="160" height="160"></canvas>
     ctx.fillStyle='rgb('+(x<12?230:25)+','+(y<19?45:200)+','+((Math.floor(x/8)+Math.floor(y/8))%4*60)+')';
     ctx.fillRect(40+x,40+y,1,1);
   }
-  class Node {dispatchEvent(event){if(event.type==='touch-end')window.taps++;}}
+  class Node {dispatchEvent(event){if(event.type==='touch-end'){window.taps++;window.onButton?.();}}}
   const target=Object.assign(new Node(),{name:'Img_Level',activeInHierarchy:true,_components:[],
     getBoundingBoxToWorld:()=>({x:40,y:88,width:32,height:32})});
   const root={children:[target]};target.parent=root;
@@ -34,6 +34,7 @@ const game=`<style>*{margin:0}</style><canvas width="160" height="160"></canvas>
     target.dispatchEvent({type:'touch-'+phase});
     if(phase==='end'&&window.mode==='binding')binding.emit([]);
   });
+
 </script>`;
 
 async function fixture(t,engine) {
@@ -41,7 +42,7 @@ async function fixture(t,engine) {
   const cache=new Cache(dir),events=[];let session;
   const site=http.createServer((req,res)=>{
     res.writeHead(200,{'content-type':'text/html'});
-    res.end(req.url==='/game'?game:`<style>*{margin:0}button{position:absolute;left:5px;width:80px;height:32px}iframe{position:absolute;left:120px;top:10px;border:0;width:180px;height:180px}</style>
+    res.end(req.url.startsWith('/popup')?'<p>Instructions</p>':req.url==='/game'?game:`<style>*{margin:0}button{position:absolute;left:5px;width:80px;height:32px}iframe{position:absolute;left:120px;top:10px;border:0;width:180px;height:180px}</style>
       <button id="first" style="top:10px">First</button><button id="second" style="top:60px">Second</button><iframe name="game" src="/game"></iframe>`);
   });
   await new Promise(resolve=>site.listen(0,'127.0.0.1',resolve));
@@ -115,5 +116,100 @@ for(const engine of ['chromium','webkit'])test('production '+engine+' records tw
   }
   assert.equal(await replay.page.frame({name:'game'}).evaluate(()=>window.taps),1);
   assert.equal(fresh.steps().length,0);
+  await replay.call('replay-end');
+});
+
+// Hold a real evaluation open in the child document, then perform the same
+// iframe navigation/replacement initiated by a game's instructions button.
+// This makes the cross-process race deterministic without faking its error.
+async function navigationButton(session,mode,race=true) {
+  const frame=session.page.frame({name:'game'});
+  await frame.evaluate(async({mode,race})=>{
+    function create() {
+      const popup=document.createElement('iframe');popup.name='instructions';
+      popup.style='position:absolute;left:0;top:180px;width:160px;height:50px';
+      document.body.append(popup);return popup;
+    }
+    let popup;
+    if(mode!=='create') {
+      popup=create();
+      await new Promise(resolve=>{popup.onload=resolve;popup.src='/popup?old';});
+    }
+    function navigate() {
+      if(mode==='replace') {popup.remove();popup=create();}
+      popup.src='/popup?opened';
+    }
+    function holdFlush() {
+      const child=popup.contentWindow,original=child.__gtManual?.flushRecordingGesture;
+      child.__gtManual.flushRecordingGesture=async()=>{
+        await original?.();
+        setTimeout(navigate,20);
+        await new Promise(()=>{});
+      };
+    }
+    window.onButton=()=>{
+      if(mode==='create')popup=create();
+      if(race)holdFlush();else navigate();
+    };
+  },{mode,race});
+}
+
+for(const engine of ['chromium','webkit'])for(const mode of ['create','navigate','replace'])
+  test('production '+engine+' preserves one pixel step when a click starts child-frame '+mode,{timeout:30000},async t=>{
+    const h=await fixture(t,engine),{session}=h;
+    await navigationButton(session,mode);
+    const template=await templateFor(session,{x:160,y:50,width:32,height:32});
+    await session.call('record-pause',{paused:true});
+    const {step}=await session.call('pixels',{template});
+    assert.equal(step.kind,'CocosTouch');assert.ok(step.pixels);
+    await sleep(400);
+    assert.equal(h.steps().length,1);assert.equal(await session.page.frame({name:'game'}).evaluate(()=>window.taps),1);
+    assert.match(session.page.frame({name:'instructions'}).url(),/\/popup\?opened$/);
+    await session.call('input',{x:40/400,y:25/260});await waitForSteps(h,2);
+    assert.equal(h.steps()[1].name,'First');
+    const fresh=await fixture(t,engine),replay=fresh.session;
+    await navigationButton(replay,mode,false);
+    await replay.call('record-stop');await replay.call('replay-begin');
+    const scan=await replay.call('replay-scan',{template:step.pixels,minimum:94,timeout:3000,remaining:3000});
+    assert.equal(scan.hits.length,1);
+    await replay.call('replay-click',{step,template:step.pixels,point:scan.hits[0],remaining:3000});
+    await replay.page.frame({name:'instructions'}).waitForURL(/\/popup\?opened$/);
+    assert.equal(await replay.page.frame({name:'game'}).evaluate(()=>window.taps),1);
+    assert.equal(fresh.steps().length,0);await replay.call('replay-end');
+  });
+
+for(const engine of ['chromium','webkit'])test('production '+engine+' falls back to one pixel step when the clicked child document disappears',{timeout:30000},async t=>{
+  async function prepare(session,race) {
+    let taps=0;
+    await session.page.context().exposeBinding('__gtTestTouch',()=>{taps++;});
+    const frame=session.page.frame({name:'game'});
+    await frame.evaluate(race=>{
+      window.onButton=()=>{
+        window.__gtTestTouch();
+        if(!race){location.href='/popup?opened';return;}
+        // Lose the document before its delayed Cocos report is dispatched.
+        window.__gtManual.flushRecordingGesture=async()=>{
+          setTimeout(()=>{location.href='/popup?opened';},20);
+          await new Promise(()=>{});
+        };
+      };
+    },race);
+    return {frame,taps:()=>taps};
+  }
+  const h=await fixture(t,engine),{session}=h,recording=await prepare(session,true);
+  const template=await templateFor(session,{x:160,y:50,width:32,height:32});
+  await session.call('record-pause',{paused:true});
+  const {step}=await session.call('pixels',{template});
+  assert.equal(step.kind,'PixelButton');assert.ok(step.pixels);
+  await recording.frame.waitForURL(/\/popup\?opened$/);await sleep(400);
+  assert.equal(h.steps().length,1);assert.equal(recording.taps(),1);
+  await session.call('input',{x:40/400,y:25/260});await waitForSteps(h,2);
+  const fresh=await fixture(t,engine),replay=fresh.session,playing=await prepare(replay,false);
+  await replay.call('record-stop');await replay.call('replay-begin');
+  const scan=await replay.call('replay-scan',{template:step.pixels,minimum:94,timeout:3000,remaining:3000});
+  assert.equal(scan.hits.length,1);
+  await replay.call('replay-click',{step,template:step.pixels,point:scan.hits[0],remaining:3000});
+  await playing.frame.waitForURL(/\/popup\?opened$/);
+  assert.equal(playing.taps(),1);assert.equal(fresh.steps().length,0);
   await replay.call('replay-end');
 });
