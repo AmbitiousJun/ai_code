@@ -5,6 +5,14 @@ const {installManualActions} = require('./manual-actions');
 const {locatePixels,scanPixels,gameArea} = require('./pixel-button');
 const {captureMatchFrame} = require('./preview');
 const {abortable} = require('./browser-lifecycle');
+async function flushRecordingGestures(page,signal) {
+  const results=await abortable(()=>Promise.allSettled(page.frames().map(frame=>frame.evaluate(async()=>{
+    await window.__gtManual?.flushRecordingGesture();
+  }))),signal);
+  const failed=results.find(result=>result.status==='rejected');
+  if (failed) throw failed.reason;
+  signal.throwIfAborted();
+}
 async function pixelTargetBounds(page, step, lang) {
   if (step?.kind !== 'CocosTouch' || !step.pixels) return;
   try {
@@ -191,14 +199,19 @@ class BrowserSession {
       const point=await locatePixels(page,template,this.cfg.pixelSimilarity,3000,signal);
       signal.throwIfAborted();
       if (!point) throw Error('无法唯一匹配选区，请框入更有辨识度的完整图案');
+      // Reports from the preceding ordinary input belong outside this capture.
+      await flushRecordingGestures(page,signal);
       const previousPause=this.paused; this.paused=false;
       const capture=this.pixelCapture={bindings:[]};
       try {
         await clickPoint(page,point,!!this.row.device.hasTouch);
-        await require('node:timers/promises').setTimeout(250,undefined,{signal});
+        // Finish the page's delayed gesture and wait for its binding reports
+        // before releasing capture. Wall-clock delays cannot order the two
+        // processes when the game's event loop is busy.
+        await flushRecordingGestures(page,signal);
         const step=capture.bindings.length === 1 ? {...capture.bindings[0],pixels:template} : {kind:'PixelButton',name:args.name || '框选按钮',route:[],pixels:template};
         emit({kind:'recordStep',step}); return {step};
-      } catch (error) { if (this.page === page && !signal.aborted) this.paused=previousPause; throw error; }
+      } catch (error) { if (this.page === page) this.paused=previousPause; throw error; }
       finally { if (this.pixelCapture === capture) this.pixelCapture=null; }
     }
     if (method.startsWith('explore-') || method.startsWith('source-')) {

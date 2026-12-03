@@ -2,13 +2,16 @@
 function installManualActions() {
   let gesture = false, cocosAction = false, dispatching = false, finishGesture, timer;
   const clickTargets = new WeakSet();
+  const pendingReports = new Set();
   const add = EventTarget.prototype.addEventListener;
   EventTarget.prototype.addEventListener = function(type, fn, options) {
     if (type === "click" && fn && this instanceof Element) clickTargets.add(this);
     return add.call(this, type, fn, options);
   };
   function report(action) {
-    window.__gtReport?.(action).then(message => {
+    const pending = window.__gtReport?.(action);
+    if (!pending) return;
+    const done = Promise.resolve(pending).then(message => {
       if (!message || !document.body) return;
       let banner = document.getElementById("__gameTrailRecordingStatus");
       if (!banner) {
@@ -19,7 +22,9 @@ function installManualActions() {
         document.body.append(banner);
       }
       banner.textContent = message;
-    }).catch(() => {});
+    }).catch(() => {}).finally(() => pendingReports.delete(done));
+    pendingReports.add(done);
+    return done;
   }
   function scene() { return window.cc?.director?.getScene?.(); }
   function walk(node, visit) {
@@ -191,6 +196,19 @@ function installManualActions() {
     };
     timer = setTimeout(finishGesture, 160);
   }
+  async function flushRecordingGesture() {
+    const incomplete = gesture && !finishGesture;
+    clearTimeout(timer);
+    if (finishGesture) finishGesture();
+    else {
+      restoreDispatch?.();
+      gesture = false;
+    }
+    // The binding acknowledgement means Node has consumed this report while
+    // its pixel capture is still active, including reports sent before flush.
+    while (pendingReports.size) await Promise.all([...pendingReports]);
+    if (incomplete) throw Error("录制手势尚未完成，请重新框选");
+  }
   window.addEventListener("pointerdown", start, true);
   window.addEventListener("pointerup", end, true);
   if (window.__gtInputTrace) {
@@ -347,7 +365,7 @@ function installManualActions() {
     return true;
   }
   Object.defineProperty(window, "__gtManual", { value: {
-    invoke, pixelTarget, watchPixelTouch, finishPixelTouch:() => finishPixelTouch?.(),
+    invoke, pixelTarget, watchPixelTouch, flushRecordingGesture, finishPixelTouch:() => finishPixelTouch?.(),
     finishTouchReplay:() => finishTouchReplay?.()
   } });
 }
