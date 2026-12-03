@@ -379,3 +379,61 @@ func TestWebKitHostRPCIndependentOfCacheAndWorkerExit(t *testing.T) {
 		t.Fatalf("worker exit did not preserve owner: %v", err)
 	}
 }
+
+func TestWebKitHostRPCStartupFailureTimelineAndCancellation(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows shared-host RPC")
+	}
+	for _, cancelled := range []bool{false, true} {
+		name := "startup-failure"
+		if cancelled {
+			name = "cancelled-waiter"
+		}
+		t.Run(name, func(t *testing.T) {
+			s := testService(t)
+			dir := fakeWebKitStartupScript(t, s, `require('fs').writeFileSync(require('path').join(__dirname,'started'),'');setTimeout(()=>{console.log(JSON.stringify({type:'startup-error',stage:'newPage',code:'timeout'}));process.exit(1)},300);`)
+			s.DriverPath = filepath.Join(t.TempDir(), "driver.js")
+			script := `const input=require('readline').createInterface({input:process.stdin});const send=v=>console.log(JSON.stringify(v));input.on('line',line=>{const m=JSON.parse(line);if(m.type==='start')send({type:'rpc',id:1,method:'browserEndpoint',args:[]});else if(m.type==='rpcResult'){send({type:'event',event:{kind:'rpc-result',failed:!!m.error}});send({type:'result',result:{}});process.exit(0)}else if(m.method==='cancel'){send({type:'result',result:{}});process.exit(0)}});`
+			if err := os.WriteFile(s.DriverPath, []byte(script), 0600); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(hostTestContext(t))
+			defer cancel()
+			events := make(chan M, 16)
+			done := make(chan error, 1)
+			go func() {
+				_, _, err := s.executeDriver(ctx, 1, M{"type": "start", "row": M{"device": M{"engine": "webkit"}}}, func(event M) { events <- event }, nil)
+				done <- err
+			}()
+			if cancelled {
+				for {
+					if _, err := os.Stat(filepath.Join(dir, "started")); err == nil {
+						break
+					}
+					if ctx.Err() != nil {
+						t.Fatal(ctx.Err())
+					}
+					time.Sleep(5 * time.Millisecond)
+				}
+				cancel()
+			}
+			err := <-done
+			if cancelled && !errors.Is(err, context.Canceled) || !cancelled && err != nil {
+				t.Fatalf("unexpected driver result: %v", err)
+			}
+			close(events)
+			warnings := 0
+			for event := range events {
+				if event["kind"] == "warning" {
+					warnings++
+					if !strings.Contains(str(event["message"]), "创建页面") || !strings.Contains(str(event["message"]), "timeout") {
+						t.Fatalf("RPC failure lost its startup category: %v", event)
+					}
+				}
+			}
+			if cancelled && warnings != 0 || !cancelled && warnings != 1 {
+				t.Fatalf("unexpected startup warning count: %d", warnings)
+			}
+		})
+	}
+}

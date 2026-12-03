@@ -493,6 +493,9 @@ func (s *Service) executeDriverWithRecovery(ctx context.Context, run int, start 
 			case "host":
 				if sharedWebKit {
 					value, err = s.browserEndpoint(controlCtx)
+					if err != nil && controlCtx.Err() == nil && rpcCtx.Err() == nil && !d.hasTerminalResult() {
+						onEvent(M{"kind": "warning", "message": err.Error()})
+					}
 				} else {
 					err = errors.New("当前环境未启用共享 WebKit")
 				}
