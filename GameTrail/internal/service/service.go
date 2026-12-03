@@ -44,7 +44,7 @@ func New(root string) (*Service, error) {
 	if e := os.MkdirAll(filepath.Join(root, "reports"), 0700); e != nil {
 		return nil, e
 	}
-	s := &Service{root: root, theme: "light", NodePath: "node", DriverPath: filepath.Join("src", "browser-driver.js"), UIPath: "ui", Version: "0.7.1", drivers: map[int]*driver{}, frames: map[int]M{}}
+	s := &Service{root: root, theme: "light", NodePath: "node", DriverPath: filepath.Join("src", "browser-driver.js"), UIPath: "ui", Version: "0.7.2", drivers: map[int]*driver{}, frames: map[int]M{}}
 	var e error
 	s.lock, e = openDB(filepath.Join(root, "instance.sqlite"))
 	if e != nil {
