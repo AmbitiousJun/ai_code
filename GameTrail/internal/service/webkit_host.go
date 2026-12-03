@@ -19,6 +19,18 @@ import (
 // Browser launch allows 30 seconds; warmup adds up to 8 seconds before ready.
 const webkitHostStartupTimeout = 40 * time.Second
 
+func webkitStartupFailure(stage, code string) error {
+	stages := map[string]string{"launch": "启动浏览器", "audio": "启动静音助手", "connect": "连接浏览器", "newContext": "创建上下文", "newPage": "创建页面", "goto": "打开预热页", "validate": "WebGL 校验"}
+	codes := map[string]string{"timeout": "等待超时", "disconnect": "连接已断开", "browser-exit": "浏览器主进程已退出", "audio-exit": "静音助手已退出", "unknown": "发生未分类异常", "unavailable": "无法创建 WebGL 上下文", "context-lost": "WebGL 上下文已丢失", "texture-units": "纹理单元不可用", "readback": "像素读回校验失败"}
+	where, validStage := stages[stage]
+	what, validCode := codes[code]
+	glCode := code == "unavailable" || code == "context-lost" || code == "texture-units" || code == "readback"
+	if !validStage || !validCode || glCode && stage != "validate" || code == "audio-exit" && stage != "audio" {
+		return nil
+	}
+	return fmt.Errorf("共享 WebKit 启动失败 · %s：%s（%s）", where, what, code)
+}
+
 func (s *Service) preflightWebKit(ctx context.Context, rows []M, emit func(M)) error {
 	if runtime.GOOS != "windows" {
 		return ctx.Err()
@@ -152,6 +164,7 @@ func (h *webkitHost) run(node, script string) {
 	defer startup.Stop()
 	var browser *webkitProcess
 	var protocolErr error
+	var startupErr error
 	scanner := bufio.NewScanner(out)
 	scanner.Buffer(make([]byte, 4096), 64*1024)
 	for scanner.Scan() {
@@ -159,8 +172,26 @@ func (h *webkitHost) run(node, script string) {
 			Type       string `json:"type"`
 			Endpoint   string `json:"endpoint"`
 			BrowserPID int    `json:"browserPid"`
+			Stage      string `json:"stage"`
+			Code       string `json:"code"`
 		}
-		if json.Unmarshal(scanner.Bytes(), &message) != nil || message.Type != "ready" || h.endpoint != "" {
+		if json.Unmarshal(scanner.Bytes(), &message) != nil || h.endpoint != "" || startupErr != nil {
+			protocolErr = errors.New("共享 WebKit 主进程协议异常")
+			h.cancel()
+			break
+		}
+		if message.Type == "startup-error" {
+			var fields map[string]json.RawMessage
+			_ = json.Unmarshal(scanner.Bytes(), &fields)
+			startupErr = webkitStartupFailure(message.Stage, message.Code)
+			if len(fields) != 3 || fields["type"] == nil || fields["stage"] == nil || fields["code"] == nil || startupErr == nil {
+				protocolErr = errors.New("共享 WebKit 主进程协议异常")
+				h.cancel()
+				break
+			}
+			continue // Wait for the owner's existing cleanup before notifying waiters.
+		}
+		if message.Type != "ready" {
 			protocolErr = errors.New("共享 WebKit 主进程协议异常")
 			h.cancel()
 			break
@@ -205,7 +236,14 @@ func (h *webkitHost) run(node, script string) {
 	}
 	if h.endpoint == "" {
 		if h.readyErr == nil {
-			h.readyErr = errors.New("共享 WebKit 主进程在就绪前退出")
+			switch {
+			case protocolErr != nil || scanner.Err() != nil:
+				h.readyErr = errors.New("共享 WebKit 主进程协议异常")
+			case startupErr != nil:
+				h.readyErr = startupErr
+			default:
+				h.readyErr = errors.New("共享 WebKit 主进程在就绪前退出")
+			}
 		}
 	}
 }

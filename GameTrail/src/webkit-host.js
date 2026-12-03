@@ -1,9 +1,20 @@
 // Go owns this process and its WebKit process tree. Workers only borrow transports.
 process.env.PLAYWRIGHT_BROWSERS_PATH ||= '0';
 const {closeBrowser}=require('./browser-lifecycle');
-const {warmupWebKit}=require('./webkit-warmup');
-async function runHost({browserType,spawnAudio,ready,waitClose,finish,warmup=warmupWebKit}) {
+const {warmupWebKit,startupCode}=require('./webkit-warmup');
+async function runHost({browserType,spawnAudio,ready,waitClose,finish,warmup=warmupWebKit,failure=()=>{}}) {
   let server,audio,warm,closing=false,cleanup;
+  let stage='launch',requestedClose=false,published=false,failed=false,unexpectedExit;
+  const stages=new Set(['launch','audio','connect','newContext','newPage','goto','validate']);
+  const codes=new Set(['timeout','disconnect','browser-exit','audio-exit','unknown','unavailable','context-lost','texture-units','readback']);
+  const reportFailure=error=>{
+    if(requestedClose || published || failed) return;
+    failed=true;
+    const where=unexpectedExit?.stage || (stages.has(error?.startupStage)?error.startupStage:stage);
+    let code=unexpectedExit?.code || (codes.has(error?.startupCode)?error.startupCode:startupCode(error));
+    if(where!=='validate' && ['unavailable','context-lost','texture-units','readback'].includes(code)) code='unknown';
+    failure({type:'startup-error',stage:where,code});
+  };
   const lifetime=new AbortController();
   let resolveStartup;
   const startup=new Promise(resolve=>{resolveStartup=resolve});
@@ -24,27 +35,32 @@ async function runHost({browserType,spawnAudio,ready,waitClose,finish,warmup=war
       }
     })();
   };
-  waitClose(()=>close().catch(()=>finish(1)));
+  waitClose(()=>{requestedClose=true;return close().catch(()=>finish(1));});
   try {
     server=await browserType.launchServer({headless:true,host:'127.0.0.1',timeout:30000});
-    server.once('close',()=>close(closing?0:1).catch(()=>finish(1)));
+    server.once('close',()=>{
+      if(!closing) unexpectedExit={code:'browser-exit'};
+      close(closing?0:1).catch(()=>finish(1));
+    });
     if(!closing) {
+      stage='audio';
       audio=await spawnAudio(browserType.executablePath());
       audio.once?.('exit',()=>{
-        if(!closing){process.stderr.write('Windows WebKit audio helper exited; restarting host\n');close(1).catch(()=>finish(1))}
+        if(!closing){unexpectedExit={stage:'audio',code:'audio-exit'};process.stderr.write('Windows WebKit audio helper exited; restarting host\n');close(1).catch(()=>finish(1))}
       });
     }
-    if(!closing) warm=await warmup(browserType,server,lifetime.signal);
-    if(!closing) ready({type:'ready',endpoint:server.wsEndpoint(),browserPid:server.process().pid});
+    if(!closing) {stage='connect';warm=await warmup(browserType,server,lifetime.signal);}
+    if(!closing) {published=true;ready({type:'ready',endpoint:server.wsEndpoint(),browserPid:server.process().pid});}
   } catch(error) {
     // Connection endpoints must never be included in diagnostics.
-    process.stderr.write('Windows WebKit host startup failed\n');
+    reportFailure(error);
+    if(!requestedClose) process.stderr.write('Windows WebKit host startup failed\n');
     closing=true;
     resolveStartup();
-    await close(1);
+    await close(requestedClose?0:1);
     return;
   } finally {resolveStartup()}
-  if(closing) await close();
+  if(closing) {reportFailure();await close();}
 }
 if(require.main===module){
   const readline=require('node:readline'),path=require('node:path');
@@ -57,6 +73,7 @@ if(require.main===module){
       return child;
     },
     ready:message=>process.stdout.write(JSON.stringify(message)+'\n'),
+    failure:message=>process.stdout.write(JSON.stringify(message)+'\n'),
     waitClose:close=>{
       const lines=readline.createInterface({input:process.stdin,crlfDelay:Infinity});
       lines.on('line',line=>{try{if(JSON.parse(line).type==='close')close()}catch{}});
