@@ -14,6 +14,9 @@ import (
 
 func fakeWebKitHost(t *testing.T, s *Service, delay int, failFirst, ignoreClose bool) string {
 	t.Helper()
+	if s.webkitProbe == nil {
+		quietResourceProbe(s)
+	}
 	dir := t.TempDir()
 	s.webkitHostPath = filepath.Join(dir, "host.js")
 	script := `const fs=require('fs'),path=require('path'),dir=__dirname;
@@ -173,6 +176,9 @@ func TestWebKitStartupFailureWhitelist(t *testing.T) {
 
 func fakeWebKitStartupScript(t *testing.T, s *Service, script string) string {
 	t.Helper()
+	if s.webkitProbe == nil {
+		quietResourceProbe(s)
+	}
 	dir := t.TempDir()
 	s.webkitHostPath = filepath.Join(dir, "host.js")
 	if err := os.WriteFile(s.webkitHostPath, []byte(script), 0600); err != nil {

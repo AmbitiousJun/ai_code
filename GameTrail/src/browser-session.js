@@ -7,11 +7,18 @@ const {captureMatchFrame} = require('./preview');
 const {abortable} = require('./browser-lifecycle');
 async function flushRecordingGestures(page,signal) {
   const main=page.mainFrame(),revisions=new Map();
+  const timeout=AbortSignal.timeout(3000),lifecycle=new AbortController();
+  const bounded=AbortSignal.any([signal,timeout,lifecycle.signal]),deadline=Date.now()+3000;
   let changed=0,mainChanged=false,wake,lastNavigationError;
   const attached=frame=>{changed++;revisions.set(frame,(revisions.get(frame)||0)+1);wake?.();};
-  const navigated=frame=>{if(frame===main)mainChanged=true;attached(frame);};
+  const navigated=frame=>{
+    if(frame===main){mainChanged=true;lifecycle.abort(Error('录制主页面已导航，请重新框选'));}
+    attached(frame);
+  };
+  const closed=()=>lifecycle.abort(Error('录制页面已关闭'));
   const check=()=>{
     signal.throwIfAborted();
+    bounded.throwIfAborted();
     if(page.isClosed())throw Error('录制页面已关闭');
     if(mainChanged)throw Error('录制主页面已导航，请重新框选');
   };
@@ -23,14 +30,16 @@ async function flushRecordingGestures(page,signal) {
   };
   const navigationError=error=>/^(?:frame|page)\.evaluate: (?:Execution context was destroyed, most likely because of a navigation\.?|Frame was detached)$/.test(error?.message);
   page.on('frameattached',attached);page.on('framenavigated',navigated);page.on('framedetached',attached);
+  page.on('close',closed);
   try {
-    for(let attempt=0;attempt<3;attempt++) {
+    let navigationFailures=0;
+    while(true) {
       check();
       const epoch=changed,frames=page.frames(),versions=frames.map(frame=>revisions.get(frame)||0);
-      const results=await abortable(()=>Promise.allSettled(frames.map(frame=>frame.evaluate(flush))),signal);
+      const results=await abortable(()=>Promise.allSettled(frames.map(frame=>frame.evaluate(flush))),bounded);
       // Deliver already queued frame lifecycle events before classifying errors
       // or declaring this snapshot complete (including newly attached frames).
-      await abortable(()=>new Promise(setImmediate),signal);check();
+      await abortable(()=>new Promise(setImmediate),bounded);check();
       for(const result of results) {
         if(result.status==='fulfilled'&&result.value?.error)
           throw Object.assign(Error(result.value.error.message),{name:result.value.error.name||'Error'});
@@ -42,23 +51,29 @@ async function flushRecordingGestures(page,signal) {
       if(failures.length) {
         // A context rejection can arrive before its navigation event. Wait only
         // for that evidence, under a fixed deadline and the generation signal.
-        const deadline=Date.now()+250;
-        while(!failures.every(hasEvidence)&&Date.now()<deadline) {
+        const evidenceDeadline=Math.min(Date.now()+250,deadline);
+        while(!failures.every(hasEvidence)&&Date.now()<evidenceDeadline) {
           let timer;
-          try {await abortable(()=>new Promise(resolve=>{wake=resolve;timer=setTimeout(resolve,Math.max(1,deadline-Date.now()));}),signal);}
+          try {await abortable(()=>new Promise(resolve=>{wake=resolve;timer=setTimeout(resolve,Math.max(1,evidenceDeadline-Date.now()));}),bounded);}
           finally {clearTimeout(timer);wake=undefined;}
           check();
         }
         const unexplained=failures.find(failure=>!hasEvidence(failure));
         if(unexplained)throw unexplained.error;
         lastNavigationError=failures[0].error;
+        if(++navigationFailures>=3)throw lastNavigationError;
       } else if(changed===epoch&&frames.length===page.frames().length&&frames.every(frame=>page.frames().includes(frame)))return;
       // Re-flush every current document: successful peers may have navigated,
       // and replacement/new child frames were absent from the first snapshot.
     }
-    throw lastNavigationError||Error('子页面持续导航，无法完成录制，请重新框选');
+  } catch(error) {
+    signal.throwIfAborted();
+    if(timeout.aborted&&error===timeout.reason)
+      throw Error('子页面在时限内未稳定，请重新框选');
+    throw error;
   } finally {
     page.off('frameattached',attached);page.off('framenavigated',navigated);page.off('framedetached',attached);
+    page.off('close',closed);
   }
 }
 async function pixelTargetBounds(page, step, lang) {

@@ -138,6 +138,7 @@ function render() {
             run: "环境",
             failed: "失败",
             request: "发送",
+            requestFinished: "完成",
             cacheDecision: "缓存",
           }[e.kind] ||
           e.kind,
