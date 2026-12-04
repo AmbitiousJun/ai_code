@@ -146,7 +146,7 @@ function render() {
     tr.append(
       create("td", beijingTime.format(new Date(e.time))),
       s,
-      create("td", "#" + e.run + " " + (e.method || "") + " "),
+      create("td", (e.run != null ? "#" + e.run + " " : "") + (e.method || "") + " "),
     );
     tr.lastElementChild.append(resourceLink(e.url), " " + (e.message || ""));
     if (e.diagnostic) {
@@ -172,6 +172,7 @@ async function report(id) {
     box = $("report");
   if (viewedReport !== id) return;
   box.replaceChildren();
+  if (j.status === "failed") box.append(create("p", "任务失败 · " + (j.error || "共享 WebKit 预热失败")));
   const links = [
     ["完整 JSON", "report.json"],
     ["逐请求日志", "events.ndjson"],
@@ -754,6 +755,7 @@ async function poll() {
         complete: "已完成",
         cancelled: "已取消",
         partial: "完成 · 有异常",
+        failed: "失败",
       }[j.status];
       $("progress").max = j.total;
       $("progress").value = j.done;

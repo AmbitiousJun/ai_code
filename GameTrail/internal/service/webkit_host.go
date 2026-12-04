@@ -31,6 +31,16 @@ func webkitStartupFailure(stage, code string) error {
 	return fmt.Errorf("共享 WebKit 启动失败 · %s：%s（%s）", where, what, code)
 }
 
+type webkitPreflightError struct {
+	attempts int
+	reason   error
+}
+
+func (e *webkitPreflightError) Error() string {
+	return fmt.Sprintf("共享 WebKit 预热失败（已尝试 %d 次）：%s", e.attempts, e.reason)
+}
+func (e *webkitPreflightError) Unwrap() error { return e.reason }
+
 func (s *Service) preflightWebKit(ctx context.Context, rows []M, emit func(M)) error {
 	if runtime.GOOS != "windows" {
 		return ctx.Err()
@@ -42,15 +52,40 @@ func (s *Service) preflightWebKit(ctx context.Context, rows []M, emit func(M)) e
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		emit(M{"kind": "action", "message": "正在预热共享 WebKit 图形环境"})
-		_, err := s.browserEndpoint(ctx)
-		if ctx.Err() != nil {
-			return ctx.Err()
+		for attempt := 1; attempt <= 6; attempt++ {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			emit(M{"kind": "action", "attempt": attempt, "message": fmt.Sprintf("正在预热共享 WebKit 图形环境 · 第 %d/6 次", attempt)})
+			_, err := s.browserEndpoint(ctx)
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if err == nil {
+				emit(M{"kind": "action", "attempt": attempt, "message": "共享 WebKit 图形环境预热完成"})
+				return nil
+			}
+			// Startup waiters are released after owner cleanup. Never bypass a
+			// failed cleanup by starting another process tree.
+			s.webkitMu.Lock()
+			h := s.webkitHost
+			unsafe := s.webkitClosing || s.webkitClosed || h != nil && h.cleanupErr != nil
+			if h != nil && h.cleanupErr != nil {
+				err = fmt.Errorf("%v；安全清理失败：%w", err, h.cleanupErr)
+			}
+			s.webkitMu.Unlock()
+			if attempt == 6 || unsafe {
+				return &webkitPreflightError{attempts: attempt, reason: err}
+			}
+			emit(M{"kind": "warning", "attempt": attempt, "message": fmt.Sprintf("共享 WebKit 预热未完成 · %s；3 秒后重试 %d/5", err, attempt)})
+			wait := s.webkitPreflightWait
+			if wait == nil {
+				wait = sleepExploration
+			}
+			if err := wait(ctx, 3*time.Second); err != nil {
+				return err
+			}
 		}
-		if err != nil {
-			emit(M{"kind": "warning", "message": "共享 WebKit 预热未完成，将按环境恢复策略重试 · " + err.Error()})
-		}
-		return nil // One preflight attempt; retries belong to each driver's policy.
 	}
 	return ctx.Err()
 }
