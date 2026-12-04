@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 type Service struct {
@@ -37,14 +38,15 @@ type Service struct {
 	webkitHost                            *webkitHost
 	webkitGeneration                      uint64
 	webkitClosing, webkitClosed           bool
-	webkitHostPath                        string // private fake-host override for tests
+	webkitHostPath                        string                                     // private fake-host override for tests
+	webkitPreflightWait                   func(context.Context, time.Duration) error // private test seam; nil uses production backoff
 }
 
 func New(root string) (*Service, error) {
 	if e := os.MkdirAll(filepath.Join(root, "reports"), 0700); e != nil {
 		return nil, e
 	}
-	s := &Service{root: root, theme: "light", NodePath: "node", DriverPath: filepath.Join("src", "browser-driver.js"), UIPath: "ui", Version: "0.7.3", drivers: map[int]*driver{}, frames: map[int]M{}}
+	s := &Service{root: root, theme: "light", NodePath: "node", DriverPath: filepath.Join("src", "browser-driver.js"), UIPath: "ui", Version: "0.7.4", drivers: map[int]*driver{}, frames: map[int]M{}}
 	var e error
 	s.lock, e = openDB(filepath.Join(root, "instance.sqlite"))
 	if e != nil {

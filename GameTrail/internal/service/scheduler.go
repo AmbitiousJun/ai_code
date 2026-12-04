@@ -116,11 +116,6 @@ func (s *Service) start(cfg M, saved *replayTask, full bool, rerecord []any) (st
 			return "", e
 		}
 	}
-	if saved != nil && full && len(recordings) == 0 {
-		if e = s.restart(saved.ID, cfg, totalReplay, nil); e != nil {
-			return "", e
-		}
-	}
 	job := M{"id": id, "status": "running", "total": len(rows), "done": 0, "active": "", "events": []any{}, "seq": 0, "runs": []any{}, "success": 0, "errors": 0, "cacheHits": 0, "instances": []any{}}
 	if saved != nil {
 		job["replayId"] = saved.ID
@@ -544,8 +539,28 @@ func (s *Service) runJob(ctx context.Context, cancel context.CancelFunc, job, cf
 	}
 	// Warm WebKit before Chromium or environment drivers start. Cancellation is
 	// reflected by the loop guard and normal finalization, without launching rows.
-	_ = s.preflightWebKit(ctx, rows, record)
-	for i := 0; i < len(rows) && ctx.Err() == nil; {
+	failure = s.preflightWebKit(ctx, rows, func(event M) {
+		s.mu.Lock()
+		if event["kind"] == "warning" {
+			job["active"] = "正在预热 WebKit · 等待重试"
+		} else {
+			job["active"] = fmt.Sprintf("正在预热 WebKit · 第 %.0f/6 次", num(event["attempt"]))
+		}
+		s.mu.Unlock()
+		record(event)
+	})
+	s.mu.Lock()
+	job["active"] = ""
+	s.mu.Unlock()
+	var preflightFailure *webkitPreflightError
+	preflightFailed := errors.As(failure, &preflightFailure) && ctx.Err() == nil
+	if ctx.Err() != nil {
+		failure = nil
+	}
+	if failure == nil && ctx.Err() == nil && saved != nil && full && len(recordings) == 0 {
+		failure = s.restart(saved.ID, cfg, totalReplay, nil)
+	}
+	for i := 0; i < len(rows) && ctx.Err() == nil && failure == nil; {
 		if i > 0 && rows[i-1]["phase"] == "record" && rows[i]["phase"] != "record" {
 			if e = drain(); e != nil {
 				failure = e
@@ -615,7 +630,9 @@ func (s *Service) runJob(ctx context.Context, cancel context.CancelFunc, job, cf
 	if hostErr := s.closeWebKitHost(false); hostErr != nil && failure == nil {
 		failure = hostErr
 	}
-	if failure != nil {
+	if preflightFailed && ctx.Err() == nil {
+		record(M{"kind": "failed", "code": "WEBKIT_PREFLIGHT_FAILED", "message": failure.Error()})
+	} else if failure != nil {
 		record(M{"kind": "warning", "message": failure.Error()})
 	}
 	close(flushStop)
@@ -640,6 +657,13 @@ func (s *Service) runJob(ctx context.Context, cancel context.CancelFunc, job, cf
 		status = "partial"
 	}
 
+	if preflightFailed {
+		if ctx.Err() != nil {
+			status = "cancelled"
+		} else {
+			status = "failed"
+		}
+	}
 	resourceList := []any{}
 	for _, r := range resources {
 		resourceList = append(resourceList, r)
@@ -649,6 +673,10 @@ func (s *Service) runJob(ctx context.Context, cancel context.CancelFunc, job, cf
 		pathGroups = append(pathGroups, M{"value": k, "paths": v})
 	}
 	report := M{"id": job["id"], "replayId": job["replayId"], "status": status, "total": job["total"], "done": job["done"], "runs": runs, "primaryVariable": rows[0]["primary"], "pathGroups": pathGroups, "errors": job["errors"], "resources": resourceList}
+	if preflightFailed && ctx.Err() == nil {
+		job["code"], job["error"] = "WEBKIT_PREFLIGHT_FAILED", failure.Error()
+		report["code"], report["error"] = job["code"], job["error"]
+	}
 	s.mu.Unlock()
 	tmp, err := os.CreateTemp(dir, "report-*.tmp")
 	if err == nil {
@@ -671,8 +699,14 @@ func (s *Service) runJob(ctx context.Context, cancel context.CancelFunc, job, cf
 		s.revision++
 	}
 	if err != nil {
-		job["status"] = "partial"
-		job["error"] = err.Error()
+		if status != "failed" {
+			job["status"] = "partial"
+		}
+		if job["error"] != nil {
+			job["error"] = str(job["error"]) + "；报告写入失败：" + err.Error()
+		} else {
+			job["error"] = err.Error()
+		}
 	}
 	s.mu.Unlock()
 }

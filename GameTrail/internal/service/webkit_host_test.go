@@ -186,11 +186,12 @@ func TestWebKitStartupFailureWaitsForCleanupAndReachesTimeline(t *testing.T) {
 	dir := fakeWebKitStartupScript(t, s, `console.log(JSON.stringify({type:'startup-error',stage:'validate',code:'context-lost'}));setTimeout(()=>{require('fs').writeFileSync(require('path').join(__dirname,'cleaned'),'done');process.exit(1)},150);`)
 	ctx := hostTestContext(t)
 	if runtime.GOOS == "windows" {
+		s.webkitPreflightWait = func(ctx context.Context, _ time.Duration) error { return ctx.Err() }
 		var events []M
-		if err := s.preflightWebKit(ctx, []M{{"device": M{"engine": "webkit"}}}, func(event M) { events = append(events, event) }); err != nil {
-			t.Fatal(err)
+		if err := s.preflightWebKit(ctx, []M{{"device": M{"engine": "webkit"}}}, func(event M) { events = append(events, event) }); err == nil || !strings.Contains(err.Error(), "6 次") {
+			t.Fatalf("expected exhausted preflight: %v", err)
 		}
-		if len(events) != 2 || events[1]["kind"] != "warning" || !strings.Contains(str(events[1]["message"]), "WebGL 上下文已丢失") {
+		if len(events) != 11 || events[1]["kind"] != "warning" || !strings.Contains(str(events[1]["message"]), "WebGL 上下文已丢失") {
 			t.Fatalf("startup phase did not reach timeline: %v", events)
 		}
 	} else {
