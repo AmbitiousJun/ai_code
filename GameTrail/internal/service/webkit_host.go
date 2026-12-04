@@ -107,58 +107,39 @@ type webkitHost struct {
 	closing    bool
 	stopOnce   sync.Once
 	stopErr    error
+	// Admission fields below are owned by Service.webkitMu.
+	changed            chan struct{}
+	uses, leases       int
+	draining, rotating bool
+	recycleErr         error
+	rotationDone       chan struct{}
+	// Probe startup/stop gate is owned by h.mu; never Add after stopping.
+	probeStarted  bool
+	probeStopping bool
+	probeReady    bool
+	probeWG       sync.WaitGroup
+	browser       *webkitProcess // published before ready, released after probeWG
 }
 
-func (s *Service) browserEndpoint(ctx context.Context) (M, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
+func (s *Service) browserEndpoint(ctx context.Context, leases ...*webkitLease) (M, error) {
+	var lease *webkitLease
+	if len(leases) > 0 {
+		lease = leases[0]
 	}
-	s.webkitMu.Lock()
-	if s.webkitClosed || s.webkitClosing {
-		s.webkitMu.Unlock()
-		return nil, errors.New("共享 WebKit 主进程正在关闭")
+	return s.acquireWebKit(ctx, lease)
+}
+
+func (s *Service) launchWebKitLocked() *webkitHost {
+	s.webkitGeneration++
+	lifetime, cancel := context.WithCancel(context.Background())
+	h := &webkitHost{generation: s.webkitGeneration, ctx: lifetime, cancel: cancel, ready: make(chan struct{}), done: make(chan struct{}), changed: make(chan struct{})}
+	s.webkitHost = h
+	hostPath := s.webkitHostPath
+	if hostPath == "" {
+		hostPath = filepath.Join(filepath.Dir(s.DriverPath), "webkit-host.js")
 	}
-	h := s.webkitHost
-	if h != nil {
-		select {
-		case <-h.done:
-			if h.cleanupErr != nil {
-				s.webkitMu.Unlock()
-				return nil, h.cleanupErr
-			}
-			h = nil
-		default:
-		}
-	}
-	if h == nil {
-		s.webkitGeneration++
-		lifetime, cancel := context.WithCancel(context.Background())
-		h = &webkitHost{generation: s.webkitGeneration, ctx: lifetime, cancel: cancel, ready: make(chan struct{}), done: make(chan struct{})}
-		s.webkitHost = h
-		hostPath := s.webkitHostPath
-		if hostPath == "" {
-			hostPath = filepath.Join(filepath.Dir(s.DriverPath), "webkit-host.js")
-		}
-		go h.run(s.NodePath, hostPath)
-	}
-	s.webkitMu.Unlock()
-	select {
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	case <-h.ready:
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if h.readyErr != nil {
-		return nil, h.readyErr
-	}
-	select {
-	case <-h.done:
-		return nil, errors.New("共享 WebKit 主进程已退出")
-	default:
-	}
-	return M{"endpoint": h.endpoint, "generation": int64(h.generation)}, nil
+	go h.run(s.NodePath, hostPath)
+	return h
 }
 
 func (h *webkitHost) run(node, script string) {
@@ -167,6 +148,7 @@ func (h *webkitHost) run(node, script string) {
 	defer close(h.done)
 	defer h.cancel()
 	defer notify()
+	defer h.stopProbe()
 	cmd := exec.CommandContext(h.ctx, node, script)
 	hideCommandWindow(cmd)
 	cmd.Stderr = os.Stderr
@@ -243,6 +225,7 @@ func (h *webkitHost) run(node, script string) {
 			h.cancel()
 			break
 		}
+		h.browser = browser
 		h.endpoint = message.Endpoint
 		startup.Stop()
 		notify()
@@ -252,6 +235,9 @@ func (h *webkitHost) run(node, script string) {
 	waitDeadline := time.AfterFunc(2*time.Second, h.cancel)
 	waitErr := cmd.Wait()
 	waitDeadline.Stop()
+	// A probe borrows the retained process handle. Stop and join it before
+	// cleanup/release so an old probe can never inspect a reused handle/PID.
+	h.stopProbe()
 	h.mu.Lock()
 	closing := h.closing
 	h.mu.Unlock()
@@ -329,6 +315,12 @@ func (s *Service) closeWebKitHost(permanent bool) error {
 	var err error
 	if h != nil {
 		err = h.close()
+		s.webkitMu.Lock()
+		rotationDone := h.rotationDone
+		s.webkitMu.Unlock()
+		if rotationDone != nil {
+			<-rotationDone
+		}
 	}
 	s.webkitMu.Lock()
 	cleaned := h == nil

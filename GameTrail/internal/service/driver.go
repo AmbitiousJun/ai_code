@@ -360,6 +360,13 @@ func (s *Service) executeDriverWithRecovery(ctx context.Context, run int, start 
 	if sharedWebKit {
 		obj(start["control"])["sharedWebKit"] = true
 	}
+	var lease *webkitLease
+	if sharedWebKit {
+		lease = s.newWebKitLease(onEvent)
+		// Registered before process cleanup defers: release only after Wait and
+		// every driver process handle/job has been reclaimed.
+		defer lease.release()
+	}
 	cmd := exec.CommandContext(ctx, s.NodePath, s.DriverPath)
 	hideCommandWindow(cmd)
 	stderr := &driverStderr{}
@@ -492,7 +499,7 @@ func (s *Service) executeDriverWithRecovery(ctx context.Context, run int, start 
 			switch kind {
 			case "host":
 				if sharedWebKit {
-					value, err = s.browserEndpoint(controlCtx)
+					value, err = s.browserEndpoint(controlCtx, lease)
 					if err != nil && controlCtx.Err() == nil && rpcCtx.Err() == nil && !d.hasTerminalResult() {
 						onEvent(M{"kind": "warning", "message": err.Error()})
 					}

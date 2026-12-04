@@ -5,6 +5,7 @@ const pw = require("playwright"),
   fs = require("node:fs"),
   path = require("node:path");
 const { sleep, loadEntry } = require("./explore");
+const {createNetworkObservation, webErrorDetails} = require("./network-observation");
 const staticType = new Set(["script", "stylesheet", "image", "font", "media"]);
 const assetExtension = /\.(?:js|mjs|css|json|wasm|bin|atlas|plist|zip|png|jpe?g|webp|avif|gif|svg|ktx2?|pvr|mp3|ogg|wav|m4a|mp4|webm|woff2?|ttf|otf)$/i;
 const reusable = (req) =>
@@ -198,9 +199,11 @@ async function runAttempt(row, cfg, cache, signal, emit, library, shot, onPrevie
         if (!decision.retry) throw Object.assign(Error(decision.message||error.message),{code:decision.code||'ENGINE_RESTART'});
       };
     if (manual?.install) await wait(() => manual.install(ctx, page, signal));
-    ctx.on("weberror", (e) =>
-      emit({ kind: "warning", message: "页面脚本 · " + e.error().message }),
-    );
+    ctx.on("weberror", (e) => {
+      let message = "无法读取脚本错误";
+      try { message = e.error().message; } catch { /* Cross-origin diagnostics are best effort. */ }
+      emit({ kind: "warning", message: "页面脚本 · " + message, ...webErrorDetails(e) });
+    });
     const frames = (p) =>
       p.on("framenavigated", (f) => {
         if (f.parentFrame()) {
@@ -236,7 +239,7 @@ async function runAttempt(row, cfg, cache, signal, emit, library, shot, onPrevie
         await route.continue().catch(() => {});
       }
     }));
-    ctx.on("request", (r) => {
+    const network = createNetworkObservation({emit, onRequest: (r) => {
       if (r.method() === "GET") {
         seen.add(r.url());
         const url = new URL(r.url());
@@ -247,32 +250,17 @@ async function runAttempt(row, cfg, cache, signal, emit, library, shot, onPrevie
           observed.lastGET = Date.now();
         }
       }
-      emit({
-        kind: "request",
-        method: r.method(),
-        url: r.url(),
-        message: "请求中",
-      });
-    });
-    ctx.on("requestfailed", (r) =>
-      emit({
-        kind: "failed",
-        method: r.method(),
-        url: r.url(),
-        message: r.failure()?.errorText,
-      }),
-    );
-    function finished(r) {
+    }, onFinished: (r) => {
       if (observed.active.delete(r)) observed.lastGET = Date.now();
-    }
-    ctx.on("requestfinished", finished);
-    ctx.on("requestfailed", finished);
+    }});
+    network.install(ctx);
     ctx.on("response", (r) => {
       const req = r.request(),
         url = r.url(),
         hit = hits.has(req),
         status = r.status();
       emit({
+        ...network.response(r),
         kind: "response",
         method: req.method(),
         url,

@@ -140,7 +140,7 @@ test('the preceding ordinary report drains before pixel capture is enabled',asyn
 const lostContext=()=>Error('frame.evaluate: Execution context was destroyed, most likely because of a navigation');
 function assertReleased(h) {
   assert.equal(h.session.pixelCapture,null);
-  for(const event of ['frameattached','framenavigated','framedetached'])assert.equal(h.page.listenerCount(event),0,event);
+  for(const event of ['frameattached','framenavigated','framedetached','close'])assert.equal(h.page.listenerCount(event),0,event);
 }
 
 test('a navigation rejection waits for its later lifecycle evidence and rechecks the new document',async t=>{
@@ -184,13 +184,71 @@ for(const message of [lostContext().message,'录制手势尚未完成，请重�
     assert.equal(h.events.length,0);assert.equal(h.session.paused,true);assertReleased(h);
   });
 
-test('continuous child navigation is bounded to three flush rounds',async t=>{
+test('continuous child navigation is bounded to three evidenced failure batches',async t=>{
   let h,calls=0;
   h=sessionFixture(t,[{evaluate:async()=>{}},{evaluate:async()=>{
     calls++;h.page.emit('framenavigated',h.page.frames()[1]);throw lostContext();
   }}]);
   await assert.rejects(h.run(),/Execution context was destroyed/);assert.equal(calls,3);
   assert.equal(h.events.length,0);assertReleased(h);
+});
+
+test('detach, empty replacement gap, new document navigation and stable snapshot drain in four rounds',async t=>{
+  let h,current,rounds=0,replacementCalls=0;
+  const replacement={isDetached:()=>false,evaluate:async()=>{
+    if(++replacementCalls===1){h.page.emit('framenavigated',replacement);throw lostContext();}
+    h.session.pixelCapture.bindings.push({kind:'CocosTouch',name:'replacement'});
+  }};
+  h=sessionFixture(t,[{evaluate:async()=>{
+    if(++rounds===2){current.push(replacement);h.page.emit('frameattached',replacement);}
+  }},{evaluate:async()=>{}},{evaluate:async()=>{
+    const old=current.pop();old.isDetached=()=>true;h.page.emit('framedetached',old);
+    throw Error('frame.evaluate: Frame was detached');
+  }}]);
+  current=h.page.frames().slice();h.page.frames=()=>current.slice();
+  const result=await h.run();
+  assert.equal(rounds,4);assert.equal(replacementCalls,2);
+  assert.equal(result.step.name,'replacement');assert.equal(h.events.length,1);assertReleased(h);
+});
+
+test('continuous successful membership changes are bounded by the total deadline',async t=>{
+  let h,rounds=0;
+  h=sessionFixture(t,[{evaluate:async()=>{rounds++;h.page.emit('frameattached',{});}}]);
+  const start=Date.now();
+  await assert.rejects(h.run(),/子页面在时限内未稳定/);
+  assert.ok(Date.now()-start>=2800);assert.ok(Date.now()-start<5000);assert.ok(rounds>3);
+  assert.equal(h.events.length,0);assertReleased(h);
+});
+
+test('a never-settling evaluate is bounded by the total deadline and cannot commit',async t=>{
+  const h=sessionFixture(t,[{evaluate:()=>new Promise(()=>{})}]);
+  // AbortSignal.timeout is unref'ed; real browser sessions have active handles.
+  const keepAlive=setTimeout(()=>{},5000);t.after(()=>clearTimeout(keepAlive));
+  const start=Date.now();await assert.rejects(h.run(),/子页面在时限内未稳定/);
+  assert.ok(Date.now()-start>=2800);assert.ok(Date.now()-start<5000);
+  assert.equal(h.events.length,0);assertReleased(h);
+});
+
+test('a recorder TimeoutError is preserved rather than normalized as the internal deadline',async t=>{
+  const h=sessionFixture(t,[{evaluate:async()=>({error:{name:'TimeoutError',message:'recorder timeout'}})}]);
+  await assert.rejects(h.run(),error=>error.name==='TimeoutError'&&error.message==='recorder timeout');
+  assert.equal(h.events.length,0);assertReleased(h);
+});
+
+test('caller cancellation preserves the exact reason even when named TimeoutError',async t=>{
+  const h=sessionFixture(t,[{evaluate:()=>new Promise(()=>{})}]);
+  const reason=Object.assign(Error('caller deadline'),{name:'TimeoutError'});
+  const operation=h.run(),rejected=assert.rejects(operation,error=>error===reason);
+  await captureStarted(h);h.controller.abort(reason);await rejected;
+  assert.equal(h.events.length,0);assertReleased(h);
+});
+
+for(const kind of ['navigation','close'])test('pending flush fails immediately on main '+kind,async t=>{
+  const h=sessionFixture(t,[{evaluate:()=>new Promise(()=>{})}]);
+  const operation=h.run();const rejected=assert.rejects(operation,kind==='navigation'?/主页面已导航/:/页面已关闭/);
+  await captureStarted(h);
+  if(kind==='navigation')h.page.emit('framenavigated',h.page.mainFrame());else h.page.emit('close');
+  await rejected;assert.equal(h.events.length,0);assertReleased(h);
 });
 
 test('cancellation during navigation evidence wait releases all lifecycle listeners',async t=>{
