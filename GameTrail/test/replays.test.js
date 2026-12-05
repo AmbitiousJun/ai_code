@@ -67,7 +67,7 @@ test("保存任务支持区分名称、重命名及批量删除，运行中的�
   } finally { store.db.close(); }
 });
 
-test("工作台保存录入结果，中断后续跑，全量重跑按语言分批并复用游戏路径", {timeout:150000}, async t => {
+test("保存录入结果后续跑及全量并发重跑，保持原索引并复用路径", {timeout:150000}, async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(),"gt-replay-"));
   let offline = false;
   const site = http.createServer((req,res) => {
@@ -136,8 +136,7 @@ test("工作台保存录入结果，中断后续跑，全量重跑按语言分�
     const {id} = await api("replays/start",{id:saved.id, mode, ...(mode === "all" ? {variables,replayConcurrency:4} : {})});
     const job = await until(j => {
       if (j?.id !== id) return false;
-      if (mode === "all" && j.instances.some(instance => instance.run > 2))
-        assert.equal(j.runs.filter(row => row.vars.lang === "de-DE").length, 2);
+      // 主变量优先可跨语言批次，完成顺序不受旧批次限制。
       return j.status !== "running";
     }, 60000);
     assert.equal(job.status,"complete");

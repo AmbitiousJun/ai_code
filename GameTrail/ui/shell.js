@@ -26,7 +26,7 @@
       .getElementById("workspaceView")
       .classList.toggle("config-collapsed");
     event.currentTarget.setAttribute("aria-expanded", String(!collapsed));
-    event.currentTarget.textContent = collapsed ? "显示配置" : "收起配置";
+    event.currentTarget.querySelector("span").textContent = collapsed ? "显示配置" : "收起配置";
   });
   showView("workspace", false);
 })();

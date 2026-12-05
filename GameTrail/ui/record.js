@@ -3,7 +3,8 @@ const game = document.querySelector("#game"), statusText = document.querySelecto
 const finish = document.querySelector("#finish"), discard = document.querySelector("#discard");
 const session = location.hash.slice(1);
 const pick = document.querySelector("#pick"), pause = document.querySelector("#pause"), box = document.querySelector("#selection");
-let selecting = false, paused = false, anchor, message = "";
+const checkpoint = document.querySelector("#checkpoint");
+let selecting = false, selectionMode = "pixels", paused = false, anchor, message = "";
 let token, objectUrl, busy = false, ended = false;
 async function post(url, data) {
   const response = await fetch(url, {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(data)});
@@ -25,7 +26,8 @@ async function watch() {
         pause.textContent = paused ? "继续录入" : "暂停录入";
         pause.disabled = busy || selecting;
         pick.disabled = busy || !objectUrl;
-        statusText.textContent = selecting && !frozen ? "正在冻结画面…" : selecting ? "拖框选中完整按钮，松开即录入并点击。Esc 取消。" : message || state.note;
+        checkpoint.disabled = busy || !objectUrl;
+        statusText.textContent = selecting && !frozen ? "正在冻结画面…" : selecting ? selectionMode === "checkpoint" ? "拖框选中检查点图案，松开即录入。只检查，不点击。Esc 取消。" : "拖框选中完整按钮，松开即录入并点击。Esc 取消。" : message || state.note;
         finish.disabled = busy || selecting;
         discard.disabled = busy;
         if (selecting) { await new Promise(r => setTimeout(r,100)); continue; }
@@ -45,22 +47,24 @@ async function watch() {
     await new Promise(r => setTimeout(r,100));
   }
   ended = true;
-  pick.disabled = pause.disabled = finish.disabled = discard.disabled = true;
+  checkpoint.disabled = pick.disabled = pause.disabled = finish.disabled = discard.disabled = true;
 }
 let freezeId = 0, frozen = false;
-function select(active) {
+function select(active, mode = selectionMode) {
   freezeId++;
   frozen = false;
   selecting = active;
+  selectionMode = mode;
   anchor = null;
   box.hidden = true;
   game.parentElement.classList.toggle("selecting", active);
-  pick.textContent = active ? "取消框选" : "框选按钮 (F)";
+  pick.textContent = active && mode === "pixels" ? "取消框选" : "框选按钮 (F)";
+  checkpoint.textContent = active && mode === "checkpoint" ? "取消检查点" : "检查点 (C)";
   message = "";
 }
-pick.onclick = async () => {
+async function beginSelection(mode) {
   if (ended || busy || !objectUrl) return;
-  select(!selecting);
+  select(!selecting || selectionMode !== mode, mode);
   if (!selecting) return;
   const id = freezeId;
   let url;
@@ -81,19 +85,25 @@ pick.onclick = async () => {
   } catch (err) {
     if (id === freezeId) { select(false); message = err.message; }
   } finally { if (url) URL.revokeObjectURL(url); }
-};
+}
+pick.onclick = () => beginSelection("pixels");
+checkpoint.onclick = () => beginSelection("checkpoint");
 window.addEventListener("keydown", e => {
   if (e.key === "Escape") select(false);
   if (!e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === "f") {
     e.preventDefault();
     pick.click();
   }
+  if (!e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === "c") {
+    e.preventDefault();
+    checkpoint.click();
+  }
 });
 async function input(data) {
   if (!token || ended || busy) return;
   busy = true;
   message = "";
-  finish.disabled = discard.disabled = pause.disabled = pick.disabled = true;
+  finish.disabled = discard.disabled = pause.disabled = pick.disabled = checkpoint.disabled = true;
   try { await post("/api/record-input",{token,...data}); }
   catch (err) { message = err.message; statusText.textContent = message; }
   finally { busy = false; }
@@ -125,8 +135,9 @@ game.onpointerup = async e => {
   const viewWidth = game.naturalWidth, viewHeight = game.naturalHeight;
   const left = Math.round(Math.min(anchor.x,p.x)*viewWidth), top = Math.round(Math.min(anchor.y,p.y)*viewHeight);
   const width = Math.round(Math.abs(anchor.x-p.x)*viewWidth), height = Math.round(Math.abs(anchor.y-p.y)*viewHeight);
+  const mode = selectionMode;
   select(false);
-  if (Math.min(width,height)<8) { message="选区太小，请按 F 重新框选"; return; }
+  if (Math.min(width,height)<8) { message="选区太小，请按 " + (mode === "checkpoint" ? "C" : "F") + " 重新框选"; return; }
   const canvas = document.createElement("canvas");
   const side = 32;
   canvas.width = canvas.height = side;
@@ -141,7 +152,7 @@ game.onpointerup = async e => {
   ctx.imageSmoothingQuality = "high";
   ctx.drawImage(game,left,top,width,height,0,0,canvas.width,canvas.height);
   const detail = canvas.toDataURL("image/png").split(",")[1];
-  await input({mode:"pixels",template:{side,left,top,rgb,detail,width,height,viewWidth,viewHeight}});
+  await input({mode,template:{side,left,top,rgb,detail,width,height,viewWidth,viewHeight}});
 };
 for (const [button,action] of [[finish,"finish"],[discard,"discard"]]) {
   button.onclick = async () => {

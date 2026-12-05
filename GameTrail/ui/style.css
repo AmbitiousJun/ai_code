@@ -322,11 +322,11 @@ svg {
   border-top: 1px solid var(--edge);
 }
 .config-actions #start {
-  width: calc(100% - 66px);
+  width: calc(100% - 124px);
   margin-right: 5px;
 }
 .config-actions #stop {
-  width: 57px;
+  width: 115px;
   padding-inline: 7px;
 }
 .config-actions p {
@@ -427,7 +427,12 @@ details {
 }
 .sectiontitle #toggleConfig {
   font-size: 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
 }
+#toggleConfig[aria-expanded="false"] .sidebar-arrow { transform: translateX(27px) scaleX(-1); }
 .sectiontitle #status {
   white-space: nowrap;
   font-size: 12px;
@@ -439,7 +444,7 @@ details {
 }
 .metrics {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 10px;
 }
 .metrics article {
@@ -461,6 +466,33 @@ details {
   margin-top: 4px;
   font-variant-numeric: tabular-nums;
 }
+.metrics article > small:last-child:not(:first-child) { display: block; white-space: normal; margin-top: 4px; font-size: 11px; }
+.live-concurrency {
+  display: flex;
+  align-items: center;
+  gap: 10px 16px;
+  flex-wrap: wrap;
+  margin: 14px 0;
+  padding: 12px 14px;
+  border: 1px solid var(--edge);
+  border-radius: 8px;
+  background: var(--surface);
+}
+.concurrency-caption { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+.concurrency-caption strong { font-size: 12px; }
+#concurrencyState { font-variant-numeric: tabular-nums; }
+.concurrency-stepper { display: flex; align-items: center; gap: 4px; margin-left: auto; }
+.concurrency-stepper button { padding: 5px 9px; min-height: 30px; }
+.concurrency-stepper input { width: 70px; min-width: 45px; padding: 5px; text-align: center; font-variant-numeric: tabular-nums; }
+#concurrencyHint, #concurrencyError { flex-basis: 100%; font-size: 11px; }
+#concurrencyError, #deleteError { color: var(--bad); }
+.button-spinner, button[aria-busy="true"]::before {
+  display: inline-block; width: 0.75em; height: 0.75em; margin-right: 5px;
+  border: 2px solid currentColor; border-right-color: transparent;
+  border-radius: 50%; vertical-align: -0.1em; animation: cacheSpin 0.75s linear infinite;
+}
+#concurrencyApply[aria-busy="true"]::before, #deleteConfirm[aria-busy="true"]::before { content: ""; }
+#stop[aria-busy="true"], #deleteConfirm[aria-busy="true"], #concurrencyApply[aria-busy="true"] { opacity: 1; cursor: progress; }
 .progressTrack {
   height: 6px;
   border-radius: 6px;
@@ -854,6 +886,16 @@ dialog {
 dialog::backdrop {
   background: #0006;
 }
+.delete-dialog { padding: 26px; }
+.dialog-close { position: absolute; right: 12px; top: 12px; padding: 5px; display: grid; place-items: center; min-height: 28px; }
+.delete-warning { width: 44px; height: 44px; display: grid; place-items: center; border: 1px solid var(--edge); background: var(--soft); color: var(--bad); border-radius: 50%; margin-bottom: 16px; }
+.delete-warning svg { width: 23px; height: 23px; }
+.delete-dialog h2 { font-size: 18px; margin-right: 20px; }
+.delete-dialog p { color: var(--muted); overflow-wrap: anywhere; }
+.delete-dialog .delete-scope { padding: 12px; background: var(--soft); border-radius: 6px; color: var(--secondaryText); }
+.dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 22px; }
+button.danger { background: #b42331; color: #fff; }
+:root[data-theme="dark"] button.danger { background: #ad3541; }
 #rerecordChoices {
   max-height: 140px;
   overflow: auto;
@@ -912,6 +954,7 @@ dialog::backdrop {
   .metrics strong {
     font-size: 21px;
   }
+  .metrics article:last-child { grid-column: 1 / -1; }
   .sectiontitle {
     flex-wrap: wrap;
   }

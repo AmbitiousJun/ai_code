@@ -33,6 +33,116 @@ let presets,
   recent = [],
   lastStatus = "",
   estimateId = 0;
+let latestJob = null;
+let stoppingId = "";
+let concurrencyBusy = false;
+let concurrencyDirty = false;
+let concurrencyRevision = 0;
+function positiveInteger(value) {
+  const n = Number(value);
+  return String(value).trim() !== "" && Number.isSafeInteger(n) && n > 0;
+}
+function isStopping(job = latestJob) {
+  return job?.status === "running" && (job.stopping || stoppingId === job.id);
+}
+function renderStop(job) {
+  const stopping = isStopping(job);
+  $("stop").disabled = job?.status !== "running" || stopping;
+  $("stop").setAttribute("aria-busy", String(!!stopping));
+  $("stop").querySelector(".button-spinner").hidden = !stopping;
+  $("stopLabel").textContent = stopping ? "正在停止…" : "停止";
+  $("start").disabled = job?.status === "running";
+}
+async function stopJob() {
+  const job = latestJob;
+  if (!job || job.status !== "running" || isStopping(job)) return;
+  stoppingId = job.id;
+  renderStop(job);
+  renderConcurrency(job);
+  try {
+    await api("/api/stop", {});
+  } catch (e) {
+    if (latestJob?.id !== job.id) return;
+    stoppingId = "";
+    renderStop(latestJob);
+    renderConcurrency(latestJob);
+    show(e);
+  }
+}
+function renderConcurrency(job, syncTarget = true) {
+  const input = $("liveConcurrency");
+  const target = job?.replayConcurrency;
+  const active = job?.activeInstances ?? job?.instances?.length ?? 0;
+  $("concurrencyState").textContent = "运行 " + active + " / 目标 " + (target ?? "—");
+  $("concurrencyHint").textContent = active > target
+    ? "正在降低并发，等待当前环境结束后生效。"
+    : "任务运行时可调整；减少后等待当前环境结束。";
+  if (syncTarget && !concurrencyBusy && !concurrencyDirty && document.activeElement !== input)
+    input.value = target ?? "";
+  const enabled = job?.status === "running" && !isStopping(job) && !concurrencyBusy;
+  input.disabled = !enabled;
+  $("concurrencyMinus").disabled = !enabled || !positiveInteger(input.value) || Number(input.value) <= 1;
+  $("concurrencyPlus").disabled = !enabled || !positiveInteger(input.value) || Number(input.value) >= Number.MAX_SAFE_INTEGER;
+  $("concurrencyApply").disabled = !enabled;
+  $("concurrencyApply").setAttribute("aria-busy", String(concurrencyBusy));
+  $("concurrencyApply").textContent = concurrencyBusy ? "应用中…" : "应用";
+}
+async function applyConcurrency(event) {
+  event?.preventDefault();
+  const job = latestJob;
+  if (!job || job.status !== "running" || isStopping(job) || concurrencyBusy) return;
+  const input = $("liveConcurrency");
+  if (!positiveInteger(input.value) || !input.validity.valid) {
+    $("concurrencyError").hidden = false;
+    $("concurrencyError").textContent = "并发实例数必须为安全范围内的正整数";
+    input.setAttribute("aria-invalid", "true");
+    input.focus();
+    return;
+  }
+  const revision = ++concurrencyRevision;
+  const value = Number(input.value);
+  concurrencyBusy = true;
+  $("concurrencyError").hidden = true;
+  input.removeAttribute("aria-invalid");
+  renderConcurrency(job);
+  try {
+    const result = await api("/api/concurrency", { jobId: job.id, replayConcurrency: value });
+    if (latestJob?.id !== job.id || revision !== concurrencyRevision) return;
+    latestJob.replayConcurrency = result.replayConcurrency;
+    concurrencyDirty = false;
+    input.value = result.replayConcurrency;
+  } catch (e) {
+    if (latestJob?.id !== job.id || revision !== concurrencyRevision) return;
+    $("concurrencyError").hidden = false;
+    $("concurrencyError").textContent = e.message;
+  } finally {
+    if (revision === concurrencyRevision) {
+      concurrencyBusy = false;
+      // Invalidate state requests started before the acknowledged adjustment.
+      concurrencyRevision++;
+      renderConcurrency(latestJob);
+    }
+  }
+}
+function renderJobControls(job, syncTarget = true) {
+  const changed = latestJob?.id !== job?.id;
+  if (changed) {
+    stoppingId = "";
+    concurrencyRevision++;
+    concurrencyBusy = concurrencyDirty = false;
+    $("concurrencyError").hidden = true;
+    $("liveConcurrency").removeAttribute("aria-invalid");
+    $("liveConcurrency").value = job?.replayConcurrency ?? "";
+  }
+  if (job?.status !== "running") stoppingId = "";
+  if (job?.stopping && job.status === "running") stoppingId = job.id;
+  // A poll already in flight must not overwrite a just-applied target.
+  if (!changed && !syncTarget && latestJob && job)
+    job.replayConcurrency = latestJob.replayConcurrency;
+  latestJob = job;
+  renderStop(job);
+  renderConcurrency(job, syncTarget || changed);
+}
 function devices(selected) {
   $("devices").replaceChildren();
   for (const d of [...presets, ...JSON.parse($("custom").value || "[]")]) {
@@ -50,7 +160,8 @@ function selected() {
 }
 function replayConcurrency() {
   const input = $("replayConcurrency");
-  if (!input.validity.valid) throw Error("并发实例数必须为正整数");
+  if (!input.validity.valid || (input.value !== "" && !positiveInteger(input.value)))
+    throw Error("并发实例数必须为安全范围内的正整数");
   return input.value === "" ? null : input.valueAsNumber;
 }
 function config() {
@@ -274,16 +385,80 @@ function updateSelection() {
 }
 async function removeSelected() {
   const ids = reportBoxes().map((box) => box.value);
-  if (
-    !ids.length ||
-    !confirm("永久删除所选的 " + ids.length + " 份报告及其日志和截图？")
-  )
-    return;
-  try {
+  if (!ids.length) return;
+  openDeleteDialog("报告", ids.length, "将永久删除所选任务的报告、逐请求日志和截图。此操作无法撤销。", async () => {
     await api("/api/history/delete", { ids });
-  } finally {
-    await history();
+    await history().catch(show);
+  });
+}
+let deleteAction = null;
+let deleteBusy = false;
+let deleteReturnFocus = null;
+function openDeleteDialog(kind, count, scope, action) {
+  const dialog = $("deleteDialog");
+  if (dialog.open) return;
+  deleteAction = action;
+  deleteReturnFocus = document.activeElement;
+  $("deleteTitle").textContent = "删除所选" + kind + "？";
+  $("deleteDescription").textContent = "已选择 " + count + " " + (kind === "报告" ? "份报告" : "个重放任务") + "。";
+  $("deleteScope").textContent = scope;
+  $("deleteError").hidden = true;
+  dialog.showModal();
+  $("deleteCancel").focus();
+}
+function setupDeleteDialog() {
+  const dialog = $("deleteDialog");
+  const cancel = () => { if (!deleteBusy) dialog.close(); };
+  $("deleteCancel").onclick = $("deleteClose").onclick = cancel;
+  dialog.addEventListener("cancel", (event) => { event.preventDefault(); cancel(); });
+  let backdropDown = false;
+  dialog.addEventListener("pointerdown", (event) => { backdropDown = event.target === dialog && outside(event); });
+  function outside(event) {
+    const r = dialog.getBoundingClientRect();
+    return event.clientX < r.left || event.clientX > r.right || event.clientY < r.top || event.clientY > r.bottom;
   }
+  dialog.addEventListener("click", (event) => {
+    if (backdropDown && event.target === dialog && outside(event)) cancel();
+    backdropDown = false;
+  });
+  dialog.addEventListener("keydown", (event) => {
+    if (event.key !== "Tab") return;
+    const items = [...dialog.querySelectorAll("button:not(:disabled)")];
+    if (!items.length) { event.preventDefault(); return; }
+    const first = items[0], last = items.at(-1);
+    if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
+    if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+  });
+  dialog.addEventListener("close", () => {
+    deleteAction = null;
+    if (deleteReturnFocus?.isConnected && !deleteReturnFocus.disabled) deleteReturnFocus.focus({ preventScroll: true });
+    else document.querySelector(".view:not([hidden]) h1")?.focus({ preventScroll: true });
+    deleteReturnFocus = null;
+  });
+  $("deleteConfirm").onclick = async () => {
+    if (deleteBusy || !deleteAction) return;
+    deleteBusy = true;
+    const confirm = $("deleteConfirm");
+    for (const button of dialog.querySelectorAll("button")) button.disabled = true;
+    confirm.textContent = "正在删除…";
+    confirm.setAttribute("aria-busy", "true");
+    $("deleteError").hidden = true;
+    let removed = false;
+    try {
+      await deleteAction();
+      removed = true;
+    } catch (e) {
+      $("deleteError").hidden = false;
+      $("deleteError").textContent = e.message;
+    } finally {
+      deleteBusy = false;
+      for (const button of dialog.querySelectorAll("button")) button.disabled = false;
+      confirm.textContent = "确认删除";
+      confirm.removeAttribute("aria-busy");
+      if (removed) dialog.close();
+      else confirm.focus();
+    }
+  };
 }
 async function history() {
   const ids = await api("/api/history");
@@ -701,6 +876,7 @@ async function updateCache(button, label, data) {
 async function poll() {
   try {
     const revision = cacheRevision;
+    const controlRevision = concurrencyRevision;
     const {
       job: j,
       cache: c,
@@ -725,6 +901,7 @@ async function poll() {
     }
     updatePreview(j);
     renderManual(j);
+    renderJobControls(j, controlRevision === concurrencyRevision);
     if (j) {
       if (currentId !== j.id) {
         currentId = j.id;
@@ -737,7 +914,10 @@ async function poll() {
         recent = recent.slice(-1500);
         render();
       }
-      $("done").textContent = j.done + " / " + j.total;
+      $("done").textContent = (j.attempted ?? j.done) + " / " + j.total;
+      $("completed").textContent = "已完成 " + j.done + "（含重试结束）";
+      $("retryPending").textContent = (j.retryPending ?? 0) + (j.retrying ?? 0);
+      $("retrying").textContent = "正在重试 " + (j.retrying ?? 0);
       $("success").textContent = j.success;
       $("errors").textContent = j.errors;
       $("hits").textContent = j.cacheHits;
@@ -758,6 +938,7 @@ async function poll() {
         partial: "完成 · 有异常",
         failed: "失败",
       }[j.status];
+      if (isStopping(j)) $("status").textContent = "正在停止…";
       $("progress").max = j.total;
       $("progress").value = j.done;
       const track = $("progress").parentElement;
@@ -766,8 +947,6 @@ async function poll() {
         Math.min(100, (100 * j.done) / Math.max(1, j.total)) + "%",
       );
       track.classList.toggle("running", j.status === "running");
-      $("stop").disabled = j.status !== "running";
-      $("start").disabled = j.status === "running";
       if (j.status !== lastStatus && j.status !== "running") {
         const ids = await history();
         if (ids.includes(j.id)) await report(j.id);
@@ -900,6 +1079,22 @@ function themedSelect(select) {
 }
 
 async function init() {
+  setupDeleteDialog();
+  $("concurrencyForm").onsubmit = applyConcurrency;
+  $("liveConcurrency").oninput = () => {
+    concurrencyDirty = true;
+    $("liveConcurrency").removeAttribute("aria-invalid");
+    $("concurrencyError").hidden = true;
+    renderConcurrency(latestJob);
+  };
+  for (const [id, amount] of [["concurrencyMinus", -1], ["concurrencyPlus", 1]])
+    $(id).onclick = () => {
+      const input = $("liveConcurrency");
+      const value = Number(input.value) + amount;
+      if (!positiveInteger(value)) return;
+      input.value = value;
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    };
   const data = await api("/api/config");
   applyTheme(data.theme);
   $("theme").value = data.theme;
@@ -930,16 +1125,12 @@ async function init() {
     const ids = replayBoxes()
       .filter((box) => box.checked)
       .map((box) => box.value);
-    if (
-      ids.length &&
-      confirm("删除所选的 " + ids.length + " 个重放任务？历史报告会保留。")
-    ) {
-      try {
+    if (ids.length)
+      openDeleteDialog("重放任务", ids.length, "将删除所选任务保存的路径和重放进度。历史报告会保留。此操作无法撤销。", async () => {
         await api("/api/replays/delete", { ids });
-      } catch (e) {
-        show(e);
-      }
-    }
+        replayViewKey = "";
+        await refreshReplays(latestJob).catch(show);
+      });
   };
   presets = data.presets;
   const s = data.settings;
@@ -989,7 +1180,7 @@ async function init() {
       show(e);
     }
   };
-  $("stop").onclick = () => api("/api/stop", {}).catch(show);
+  $("stop").onclick = stopJob;
   $("save").onclick = () =>
     updateCache($("save"), "保存中…", {
       cap: Math.round($("cap").valueAsNumber * 1073741824),

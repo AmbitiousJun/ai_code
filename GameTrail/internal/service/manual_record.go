@@ -123,7 +123,7 @@ func (m *manualRecord) input(ctx context.Context, method string, data M) (any, e
 			if m.view != nil {
 				m.view["paused"] = paused
 				if paused {
-					m.view["note"] = "已暂停录入。可操作游戏返回上一步，再按 F 框选按钮。"
+					m.view["note"] = "已暂停录入。可操作游戏返回上一步，按 F 框选按钮，或按 C 添加只检查、不点击的检查点。"
 				} else {
 					m.view["note"] = "正在录制当前预览页面"
 				}
@@ -132,14 +132,14 @@ func (m *manualRecord) input(ctx context.Context, method string, data M) (any, e
 			m.mu.Unlock()
 		}
 		return v, e
-	case "pixels":
+	case "pixels", "checkpoint":
 		m.mu.Lock()
 		full := len(arr(m.draft["steps"])) >= 100
 		m.mu.Unlock()
 		if full {
 			return nil, errors.New("单条路径最多 100 个动作")
 		}
-		v, e := d.command(ctx, "pixels", M{"template": data["template"]})
+		v, e := d.command(ctx, "pixels", M{"template": data["template"], "checkpoint": mode == "checkpoint"})
 		if e == nil {
 			m.mu.Lock()
 			m.paused = false
@@ -150,8 +150,10 @@ func (m *manualRecord) input(ctx context.Context, method string, data M) (any, e
 			m.mu.Unlock()
 		}
 		return v, e
-	default:
+	case "":
 		return d.command(ctx, "input", M{"x": data["x"], "y": data["y"]})
+	default:
+		return nil, errors.New("不支持的录制操作")
 	}
 }
 func (m *manualRecord) event(event M) {

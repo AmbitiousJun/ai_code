@@ -51,7 +51,7 @@
       </button>
     </nav>
     <main id="workspaceView" class="view workspace-view" aria-label="工作台">
-      <aside class="configuration">
+      <aside class="configuration" id="configuration">
         <div class="config-heading">
           <h2>任务配置</h2>
           <small>入口与运行环境</small>
@@ -64,7 +64,7 @@
             ><label
               >模板变量
               <small
-                >每行一个变量，多个值用逗号分隔。多变量回放按行从上到下展开，第一行的每个值依次跑完。</small
+                >每行一个变量，多个值用逗号分隔。按填写顺序展开；并发回放优先分配不同主隔离变量。</small
               ><textarea id="variables" rows="3"></textarea>
             </label>
             <label
@@ -152,7 +152,7 @@
             <p id="estimate"></p>
             <button id="start">启动任务</button>
             <button type="button" class="secondary" id="stop" disabled>
-              停止
+              <span class="button-spinner" aria-hidden="true" hidden></span><span id="stopLabel">停止</span>
             </button>
             <p id="err" role="alert"></p>
           </div>
@@ -169,14 +169,18 @@
             id="toggleConfig"
             class="secondary"
             aria-expanded="true"
+            aria-controls="configuration"
           >
-            收起配置
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M9 4v16" /><path class="sidebar-arrow" d="m15 9-3 3 3 3" /></svg><span>收起配置</span>
           </button>
           <span id="status">待启动</span>
         </div>
         <div class="metrics">
           <article>
-            <small>已运行环境</small><strong id="done">0 / 0</strong>
+            <small title="首次执行已结束的环境；等待重试也计入，同一环境的重试不会重复累计。">已运行环境</small><strong id="done">0 / 0</strong><small id="completed" title="成功或耗尽重试后结束的环境；进度条按此计算。">已完成 0</small>
+          </article>
+          <article>
+            <small>待重试环境</small><strong id="retryPending">0</strong><small id="retrying">正在重试 0</small>
           </article>
           <article>
             <small>GET 200 资源</small><strong id="success">0</strong>
@@ -188,10 +192,21 @@
             <small>请求异常次数</small><strong id="errors">0</strong>
           </article>
         </div>
+        <section class="live-concurrency" aria-label="实时并发控制">
+          <div class="concurrency-caption"><strong>实时并发</strong><small id="concurrencyState" role="status">运行 0 / 目标 —</small></div>
+          <form id="concurrencyForm" class="concurrency-stepper">
+            <button type="button" class="secondary" id="concurrencyMinus" aria-label="减少并发实例" disabled>−</button>
+            <input type="number" min="1" step="1" required id="liveConcurrency" aria-label="实时并发实例数" aria-describedby="concurrencyHint concurrencyError" disabled />
+            <button type="button" class="secondary" id="concurrencyPlus" aria-label="增加并发实例" disabled>+</button>
+            <button type="submit" class="secondary" id="concurrencyApply" disabled>应用</button>
+          </form>
+          <small id="concurrencyHint">任务运行时可调整；减少后等待当前环境结束。</small>
+          <small id="concurrencyError" role="alert" hidden></small>
+        </section>
         <div class="progressTrack">
           <progress
             id="progress"
-            aria-label="任务进度"
+            aria-label="已完成环境进度（含重试结束）"
             max="1"
             value="0"
           ></progress
@@ -359,6 +374,15 @@
       <button type="button" id="rerunCancel" class="secondary">取消</button>
       <button type="submit" id="rerunStart">保存并从头重跑</button>
     </form>
+  </dialog>
+  <dialog id="deleteDialog" class="delete-dialog" aria-labelledby="deleteTitle" aria-describedby="deleteDescription deleteScope">
+    <button type="button" id="deleteClose" class="secondary dialog-close" aria-label="关闭删除确认"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg></button>
+    <div class="delete-warning" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m12 3 10 18H2L12 3Z" /><path d="M12 9v5m0 3h.01" /></svg></div>
+    <h2 id="deleteTitle">删除所选报告？</h2>
+    <p id="deleteDescription"></p>
+    <p id="deleteScope" class="delete-scope"></p>
+    <p id="deleteError" role="alert" hidden></p>
+    <div class="dialog-actions"><button type="button" id="deleteCancel" class="secondary" autofocus>取消</button><button type="button" id="deleteConfirm" class="danger">确认删除</button></div>
   </dialog>
   <div id="appError" class="app-error" role="alert" hidden>
     <details>

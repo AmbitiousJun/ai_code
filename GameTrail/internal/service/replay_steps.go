@@ -109,6 +109,11 @@ func (r *replayMachine) run(ctx context.Context, path M) error {
 		step := obj(value)
 		template := obj(step["pixels"])
 		pixel := step["pixels"] != nil
+		checkpoint := pixel && step["checkpoint"] == true
+		label := "截图"
+		if checkpoint {
+			label = "检查点"
+		}
 		if _, err := r.call(ctx, "replay-prepare", nil); err != nil {
 			return err
 		}
@@ -153,15 +158,20 @@ func (r *replayMachine) run(ctx context.Context, path M) error {
 				}
 				if scanned {
 					if minimum < threshold {
-						r.event(fmt.Sprintf("第 %d 步截图最低相似度降至 %g%%", i+1, minimum))
+						r.event(fmt.Sprintf("第 %d 步%s最低相似度降至 %g%%", i+1, label, minimum))
 						if previousCount == 0 && len(hits) > 2 {
-							return r.diagnostic(ctx, fmt.Sprintf("第 %d 步降低相似度后从 0 个变为至少 3 个目标，跳过路径 · %s", i+1, str(step["name"])), template, lastScan)
+							return r.diagnostic(ctx, fmt.Sprintf("第 %d 步%s降低相似度后从 0 个变为至少 3 个目标，跳过路径 · %s", i+1, label, str(step["name"])), template, lastScan)
 						}
 					}
 					threshold, previousCount = minimum, len(hits)
 				}
 				if len(hits) == 1 {
 					point := obj(hits[0])
+					if checkpoint {
+						ok = true
+						r.event(fmt.Sprintf("检查点已匹配 · %s · 相似度 %.1f%% · 只检查，不点击", str(step["name"]), 100*(1-num(point["score"])/255)))
+						break
+					}
 					receipt, err := r.call(ctx, "replay-click", M{"step": M{"kind": step["kind"], "path": step["path"], "route": step["route"], "pixels": true}, "template": template, "point": point, "remaining": math.Max(1, float64(until.Sub(r.now())/time.Millisecond))})
 					if err != nil {
 						return err
@@ -233,9 +243,13 @@ func (r *replayMachine) run(ctx context.Context, path M) error {
 			} else if maxCount == 1 {
 				detail = "到时才找到目标"
 			}
-			return r.diagnostic(ctx, fmt.Sprintf("第 %d 步等待唯一截图匹配超时 · %s · %s", i+1, str(step["name"]), detail), template, lastScan)
+			return r.diagnostic(ctx, fmt.Sprintf("第 %d 步等待唯一%s匹配超时 · %s · %s", i+1, label, str(step["name"]), detail), template, lastScan)
 		}
-		r.event(fmt.Sprintf("已调用第 %d 步 · %s", i+1, str(step["name"])))
+		if checkpoint {
+			r.event(fmt.Sprintf("已通过第 %d 步检查点 · %s", i+1, str(step["name"])))
+		} else {
+			r.event(fmt.Sprintf("已调用第 %d 步 · %s", i+1, str(step["name"])))
+		}
 		if i+1 < len(steps) {
 			next := obj(steps[i+1])
 			if next["pixels"] != nil || next["kind"] == "CocosBinding" || next["kind"] == "DOMAction" {
