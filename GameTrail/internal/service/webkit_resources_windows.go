@@ -172,6 +172,18 @@ func probeWebKitResources(root *webkitProcess) (webkitResources, error) {
 	if err != nil || state != uint32(windows.WAIT_TIMEOUT) {
 		return webkitResources{}, errors.New("采样期间共享 WebKit 根进程退出")
 	}
+	system, err := probeWebKitSystemMemory()
+	if err != nil {
+		return webkitResources{}, err
+	}
+	result.TotalPhysical, result.AvailablePhysical = system.TotalPhysical, system.AvailablePhysical
+	result.CommittedBytes, result.CommitLimit = system.CommittedBytes, system.CommitLimit
+	return result, nil
+}
+
+// Recovery must be able to sample without keeping a browser process alive.
+func probeWebKitSystemMemory() (webkitResources, error) {
+	result := webkitResources{}
 	global := webkitGlobalMemory{}
 	global.Length = uint32(unsafe.Sizeof(global))
 	if ok, _, _ := globalResourceMemory.Call(uintptr(unsafe.Pointer(&global))); ok == 0 {

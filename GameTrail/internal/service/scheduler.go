@@ -124,6 +124,7 @@ func (s *Service) start(cfg M, saved *replayTask, full bool, rerecord []any) (st
 	s.job = job
 	ctx, cancel := context.WithCancel(context.Background())
 	s.cancel = cancel
+	s.recovery = newWebKitRecovery(ctx, job["id"])
 	s.wg.Add(1)
 	go s.runJob(ctx, cancel, job, cfg, rows, planned, first, recordings, groups, saved, full, totalReplay, dir)
 	return id, nil
@@ -131,6 +132,10 @@ func (s *Service) start(cfg M, saved *replayTask, full bool, rerecord []any) (st
 func (s *Service) runJob(ctx context.Context, cancel context.CancelFunc, job, cfg M, rows, planned []M, first int, recordings []M, groups map[string][]any, saved *replayTask, full bool, totalReplay int, dir string) {
 	defer s.wg.Done()
 	defer cancel()
+	s.mu.Lock()
+	recovery := s.recovery
+	s.mu.Unlock()
+	defer recovery.close()
 	f, e := os.Create(filepath.Join(dir, "events.ndjson"))
 	if e != nil {
 		_ = s.closeWebKitHost(false)
@@ -217,6 +222,7 @@ func (s *Service) runJob(ctx context.Context, cancel context.CancelFunc, job, cf
 			cancel()
 		}
 	}
+	recovery.emit = record
 	syncActive := func() {
 		instances := []any{}
 		for _, v := range active {
@@ -237,11 +243,18 @@ func (s *Service) runJob(ctx context.Context, cancel context.CancelFunc, job, cf
 	type environmentAttempt struct {
 		attempts, issues, nextPath int
 		pathKnown                  bool
+		initialized                bool
+		explorationPath            int
 		summary                    M
 	}
 	states := make([]environmentAttempt, len(rows))
 	rerecordFailed := false
 	execute := func(index int) error {
+		executionCtx, admissionErr := recovery.enter()
+		if admissionErr != nil {
+			return admissionErr
+		}
+		defer recovery.leave()
 		row := rows[index]
 		state := &states[index]
 		state.attempts++
@@ -253,9 +266,11 @@ func (s *Service) runJob(ctx context.Context, cancel context.CancelFunc, job, cf
 			library = []any{}
 			groups[g] = library
 		}
-		if saved != nil && index < len(recordings) && state.attempts == 1 {
+		if saved != nil && index < len(recordings) && !state.initialized {
 			library = []any{}
+			groups[g] = library
 		}
+		state.initialized = true
 		groupMu.Unlock()
 		phase := map[string]string{"record": "手动录入", "discover": "发现路径", "replay": "重放路径", "load": "加载资源"}[str(row["phase"])]
 		labelParts := []string{}
@@ -364,13 +379,31 @@ func (s *Service) runJob(ctx context.Context, cancel context.CancelFunc, job, cf
 		var updated []any
 		var err error
 		if isReplay {
-			result, err = s.executeManualReplay(ctx, run, start, library, pathIndex, emit, checkpoint)
+			result, err = s.executeManualReplay(executionCtx, run, start, library, pathIndex, emit, checkpoint)
 		} else if row["phase"] == "record" {
-			result, updated, err = s.executeManualRecord(ctx, run, start, library, emit)
+			result, updated, err = s.executeManualRecord(executionCtx, run, start, library, emit)
 		} else if row["phase"] == "discover" || row["phase"] == "replay" {
-			result, updated, err = s.executeExploration(ctx, run, start, library, emit, checkpoint)
+			result, updated, err = s.executeExploration(executionCtx, run, start, library, emit, checkpoint, &state.explorationPath)
 		} else {
-			result, updated, err = s.executeDriver(ctx, run, start, emit, checkpoint)
+			result, updated, err = s.executeDriver(executionCtx, run, start, emit, checkpoint)
+		}
+		if executionCtx.Err() != nil && ctx.Err() == nil {
+			if isReplay {
+				for _, key := range []string{"replayedPaths", "frames", "clicks"} {
+					summary[key] = num(summary[key]) + num(result[key])
+				}
+			}
+			if (row["phase"] == "record" || row["phase"] == "discover") && updated != nil {
+				groupMu.Lock()
+				groups[g] = updated
+				groupMu.Unlock()
+			}
+			state.attempts-- // Resource pauses do not spend page timeout retries.
+			state.issues = issues
+			if row["phase"] == "record" {
+				emit(M{"kind": "action", "code": "WEBKIT_RECORD_RELOAD", "message": "内存保护已关闭原录制页面，已验证路径已保留；恢复后从入口重新录入未验证路径"})
+			}
+			return errResourcePaused
 		}
 		for k, v := range result {
 			if isReplay && (k == "replayedPaths" || k == "frames" || k == "clicks") {
@@ -465,7 +498,13 @@ func (s *Service) runJob(ctx context.Context, cancel context.CancelFunc, job, cf
 			return nil
 		}
 		pendingMu.Unlock()
-		err := execute(index)
+		var err error
+		for {
+			err = execute(index)
+			if !errors.Is(err, errResourcePaused) || ctx.Err() != nil {
+				break
+			}
+		}
 		if ctx.Err() != nil {
 			return nil
 		}
@@ -627,6 +666,7 @@ func (s *Service) runJob(ctx context.Context, cancel context.CancelFunc, job, cf
 	if failure == nil && ctx.Err() == nil {
 		failure = drain()
 	}
+	recovery.close() // Stop recovery before final host cleanup and report writer close.
 	if hostErr := s.closeWebKitHost(false); hostErr != nil && failure == nil {
 		failure = hostErr
 	}
@@ -673,6 +713,13 @@ func (s *Service) runJob(ctx context.Context, cancel context.CancelFunc, job, cf
 		pathGroups = append(pathGroups, M{"value": k, "paths": v})
 	}
 	report := M{"id": job["id"], "replayId": job["replayId"], "status": status, "total": job["total"], "done": job["done"], "runs": runs, "primaryVariable": rows[0]["primary"], "pathGroups": pathGroups, "errors": job["errors"], "resources": resourceList}
+	recovery.mu.Lock()
+	recoveryErr := recovery.err
+	recovery.mu.Unlock()
+	if recoveryErr != nil {
+		job["code"], job["error"] = "WEBKIT_RESOURCE_RECOVERY_FAILED", recoveryErr.Error()
+		report["code"], report["error"] = job["code"], job["error"]
+	}
 	if preflightFailed && ctx.Err() == nil {
 		job["code"], job["error"] = "WEBKIT_PREFLIGHT_FAILED", failure.Error()
 		report["code"], report["error"] = job["code"], job["error"]
@@ -695,6 +742,7 @@ func (s *Service) runJob(ctx context.Context, cancel context.CancelFunc, job, cf
 	job["status"] = status
 	job["active"] = ""
 	job["manual"] = nil
+	job["resourcePause"] = ""
 	if job["replayId"] != nil {
 		s.revision++
 	}

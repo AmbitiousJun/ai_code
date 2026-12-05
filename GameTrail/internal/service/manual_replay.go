@@ -7,9 +7,14 @@ import (
 )
 
 // executeManualReplay keeps the path order and checkpoint ownership in Go.
-func (s *Service) executeManualReplay(ctx context.Context, run int, start M, paths []any, from int, emit func(M), checkpoint func(int) error) (M, error) {
+func (s *Service) executeManualReplay(ctx context.Context, run int, start M, paths []any, from int, emit func(M), checkpoint func(int) error) (result M, failure error) {
 	urls := map[string]bool{}
 	frames, replayed := 0, 0
+	defer func() {
+		if ctx.Err() != nil {
+			result = M{"replayedPaths": replayed, "frames": frames, "uniqueGET": len(urls)}
+		}
+	}()
 	log := func(e M) {
 		if e["kind"] == "request" && e["method"] == "GET" {
 			urls[str(e["url"])] = true
@@ -92,10 +97,8 @@ func (s *Service) executeManualReplay(ctx context.Context, run int, start M, pat
 				label = fmt.Sprintf("批量重放路径 %d", i+1)
 			}
 			emit(M{"kind": "warning", "message": label + " 失败，已跳过 · " + engine.Error()})
-			if i+1 < len(paths) {
-				if err = checkpoint(i + 1); err != nil {
-					return nil, err
-				}
+			if err = checkpoint(i + 1); err != nil {
+				return nil, err
 			}
 			continue
 		}
@@ -115,10 +118,8 @@ func (s *Service) executeManualReplay(ctx context.Context, run int, start M, pat
 		if stepErr == nil && len(paths) > 0 {
 			replayed++
 		}
-		if i+1 < len(paths) {
-			if err = checkpoint(i + 1); err != nil {
-				return nil, err
-			}
+		if err = checkpoint(i + 1); err != nil {
+			return nil, err
 		}
 	}
 	return M{"clicks": 0, "replayedPaths": replayed, "frames": frames, "uniqueGET": len(urls)}, nil
