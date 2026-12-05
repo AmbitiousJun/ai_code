@@ -190,7 +190,7 @@ func TestWebKitHardPauseRepeatedJobCompletesWithoutSpendingRetries(t *testing.T)
 	s.mu.Lock()
 	job := clone(s.job)
 	s.mu.Unlock()
-	if job["status"] != "complete" || num(job["done"]) != 3 {
+	if job["status"] != "complete" || num(job["done"]) != 3 || num(job["attempted"]) != 3 || num(job["retryPending"]) != 0 || num(job["retrying"]) != 0 {
 		t.Fatal(job["status"], job["done"], job["error"])
 	}
 	pauses, resumes := 0, 0
@@ -241,8 +241,8 @@ func TestWebKitPausedJobStopAndCloseDoNotResume(t *testing.T) {
 			if err := os.WriteFile(s.DriverPath, []byte(script), 0600); err != nil {
 				t.Fatal(err)
 			}
-			cfg := merge(M{"template": "http://example.invalid/{gameId}", "variables": M{"gameId": []any{"a"}}, "selected": []any{"mac"}, "explore": true, "exploreMode": "manual"})
-			id, err := s.createTask(cfg, map[string][]any{}, 1, "http://example.invalid")
+			cfg := merge(M{"template": "http://example.invalid/{gameId}", "variables": M{"gameId": []any{"a", "b", "c"}}, "selected": []any{"mac"}, "explore": true, "exploreMode": "manual"})
+			id, err := s.createTask(cfg, map[string][]any{}, 3, "http://example.invalid")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -266,6 +266,17 @@ func TestWebKitPausedJobStopAndCloseDoNotResume(t *testing.T) {
 			if !strings.Contains(state.Body.String(), `"resourcePause":"waiting"`) || !strings.Contains(state.Body.String(), `"status":"running"`) {
 				t.Fatal("pause absent in compact state", state.Body.String())
 			}
+			s.mu.Lock()
+			jobID := str(s.job["id"])
+			s.mu.Unlock()
+			setJobConcurrency(t, s, jobID, 3)
+			time.Sleep(20 * time.Millisecond)
+			s.mu.Lock()
+			paused := clone(s.job)
+			s.mu.Unlock()
+			if num(paused["attempted"]) != 0 || num(paused["retryPending"]) != 0 || num(paused["retrying"]) != 0 || num(paused["activeInstances"]) != 0 {
+				t.Fatal("resource pause counted an attempt or pending environment", paused)
+			}
 			if closing {
 				s.Close()
 			} else {
@@ -281,7 +292,7 @@ func TestWebKitPausedJobStopAndCloseDoNotResume(t *testing.T) {
 			s.mu.Lock()
 			job := clone(s.job)
 			s.mu.Unlock()
-			if job["status"] != "cancelled" || str(job["resourcePause"]) != "" || num(job["done"]) != 0 || s.webkitGeneration != 1 || s.webkitHost != nil {
+			if job["status"] != "cancelled" || str(job["resourcePause"]) != "" || num(job["done"]) != 0 || num(job["attempted"]) != 0 || num(job["retryPending"]) != 0 || num(job["retrying"]) != 0 || s.webkitGeneration != 1 || s.webkitHost != nil {
 				t.Fatal("stopped resource wait revived or advanced", job["status"], job["resourcePause"], s.webkitGeneration)
 			}
 			warnings := 0

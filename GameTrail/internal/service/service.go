@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -25,6 +26,7 @@ type Service struct {
 	replays, lock                         *sql.DB
 	job                                   M
 	cancel                                context.CancelFunc
+	schedulerChanged                      chan struct{} // owned by mu; buffered, scoped to the current job
 	wg                                    sync.WaitGroup
 	drivers                               map[int]*driver
 	frames                                map[int]M
@@ -51,7 +53,7 @@ func New(root string) (*Service, error) {
 	if e := os.MkdirAll(filepath.Join(root, "reports"), 0700); e != nil {
 		return nil, e
 	}
-	s := &Service{root: root, theme: "light", NodePath: "node", DriverPath: filepath.Join("src", "browser-driver.js"), UIPath: "ui", Version: "0.7.6", drivers: map[int]*driver{}, frames: map[int]M{}}
+	s := &Service{root: root, theme: "light", NodePath: "node", DriverPath: filepath.Join("src", "browser-driver.js"), UIPath: "ui", Version: "0.7.7", drivers: map[int]*driver{}, frames: map[int]M{}}
 	var e error
 	s.lock, e = openDB(filepath.Join(root, "instance.sqlite"))
 	if e != nil {
@@ -225,11 +227,32 @@ func (s *Service) route(w http.ResponseWriter, r *http.Request, d M) (any, error
 			return ok(M{"total": len(rows)})
 		case "/api/stop":
 			s.mu.Lock()
-			if s.cancel != nil {
-				s.cancel()
+			if s.job != nil && s.job["status"] == "running" && s.job["stopping"] != true {
+				s.job["stopping"] = true
+				if s.cancel != nil {
+					s.cancel()
+				}
 			}
 			s.mu.Unlock()
 			return ok(M{"ok": true})
+		case "/api/concurrency":
+			n := num(d["replayConcurrency"])
+			if !isNumber(d["replayConcurrency"]) || n < 1 || n != math.Trunc(n) || n > 9007199254740991 {
+				return bad(errors.New("并发实例数必须为正整数"))
+			}
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			if s.job == nil || s.job["status"] != "running" || s.job["stopping"] == true || str(d["jobId"]) == "" || d["jobId"] != s.job["id"] {
+				return bad(errors.New("任务已结束或正在停止，请刷新后重试"))
+			}
+			s.job["replayConcurrency"] = n
+			if s.schedulerChanged != nil {
+				select {
+				case s.schedulerChanged <- struct{}{}:
+				default:
+				}
+			}
+			return ok(M{"ok": true, "replayConcurrency": n})
 		case "/api/quit":
 			s.mu.Lock()
 			running := s.job != nil && s.job["status"] == "running"

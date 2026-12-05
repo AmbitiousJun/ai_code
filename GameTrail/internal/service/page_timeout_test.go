@@ -230,7 +230,7 @@ func TestPageTimeoutDiscoveryDefersOnlyDependentReplay(t *testing.T) {
 			order = append(order, str(ev["phase"])+":"+strings.TrimPrefix(str(ev["url"]), "https://example.invalid/"))
 		}
 	}
-	want := "discover:a/1,discover:b/1,replay:b/1,discover:c/1,replay:c/1,discover:a/1,replay:a/1"
+	want := "discover:a/1,discover:b/1,discover:c/1,replay:b/1,replay:c/1,discover:a/1,replay:a/1"
 	if strings.Join(order, ",") != want || num(job["done"]) != 6 || job["status"] != "complete" {
 		t.Fatalf("order=%v job=%v", order, job)
 	}

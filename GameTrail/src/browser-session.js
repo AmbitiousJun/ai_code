@@ -257,6 +257,22 @@ class BrowserSession {
     }
     if (method === 'pixels') {
       const template=args.template;
+      if (!template || typeof template !== 'object') throw Error('截图样本无效，请重新框选');
+      // A checkpoint has no gesture of its own. Drain the preceding gesture
+      // under its original pause state before matching or appending this step.
+      // In particular, never absorb its delayed report into a pixel capture.
+      if (args.checkpoint === true) {
+        await flushRecordingGestures(page,signal);
+        if (template.side === 32) await rememberCanvas(page,template,this.row.vars.lang);
+        signal.throwIfAborted();
+        const point=await locatePixels(page,template,this.cfg.pixelSimilarity,3000,signal);
+        signal.throwIfAborted();
+        if (!point) throw Error('检查点无法唯一匹配选区，请框入更有辨识度的完整图案');
+        const step={kind:'PixelButton',name:args.name || '截图检查点',route:[],pixels:template,checkpoint:true};
+        emit({kind:'recordStep',step});
+        this.paused=false;
+        return {step};
+      }
       if (template.side === 32) await rememberCanvas(page,template,this.row.vars.lang);
       signal.throwIfAborted();
       const point=await locatePixels(page,template,this.cfg.pixelSimilarity,3000,signal);
