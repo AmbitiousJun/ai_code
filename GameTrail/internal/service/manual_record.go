@@ -333,7 +333,7 @@ func (m *manualRecord) interact(ctx context.Context, d *driver, action string, p
 func (s *Service) executeManualRecord(ctx context.Context, run int, start M, library []any, emit func(M)) (result M, updated []any, failure error) {
 	m := &manualRecord{service: s, cfg: obj(start["cfg"]), library: append([]any{}, library...), emit: emit, urls: map[string]bool{}, selectedPath: -1}
 	defer func() {
-		if pageWaitTimeout(failure) {
+		if pageWaitTimeout(failure) || ctx.Err() != nil {
 			m.mu.Lock()
 			updated = append([]any{}, m.library...)
 			m.mu.Unlock()

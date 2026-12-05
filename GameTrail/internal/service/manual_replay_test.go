@@ -38,7 +38,7 @@ func TestManualReplaySession(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	if num(result["replayedPaths"]) != 2 || len(check) != 1 || check[0] != 1 || hits.Load() != 2 {
+	if num(result["replayedPaths"]) != 2 || len(check) != 2 || check[0] != 1 || check[1] != 2 || hits.Load() != 2 {
 		t.Fatalf("result=%v checkpoint=%v", result, check)
 	}
 }
@@ -130,7 +130,7 @@ func TestManualReplayLargePathPreviewBothEngines(t *testing.T) {
 					if got.err != nil {
 						t.Fatal(got.err)
 					}
-					if num(got.result["replayedPaths"]) != 2 || got.check != 1 || hits.Load() != 2 {
+					if num(got.result["replayedPaths"]) != 2 || got.check != 2 || hits.Load() != 2 {
 						t.Fatalf("result=%v checkpoint=%d hits=%d", got.result, got.check, hits.Load())
 					}
 					if len(frames) < 2 {
@@ -175,7 +175,7 @@ func TestManualReplaySkipsExhaustedEngine(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if check != 0 {
+	if check != 1 {
 		t.Fatal(check)
 	}
 }

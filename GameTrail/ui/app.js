@@ -741,7 +741,7 @@ async function poll() {
       $("success").textContent = j.success;
       $("errors").textContent = j.errors;
       $("hits").textContent = j.cacheHits;
-      $("active").textContent = j.active || "本次运行已结束";
+      $("active").textContent = ({ releasing: "内存保护：正在释放浏览器资源", waiting: "内存保护：等待系统内存恢复，将自动继续", warming: "内存已恢复：正在重新预热浏览器" })[j.resourcePause] || j.active || (j.status === "running" ? "任务运行中" : "本次运行已结束");
       $("paths").textContent = j.paths
         ? j.paths.groupLabel +
           " · " +

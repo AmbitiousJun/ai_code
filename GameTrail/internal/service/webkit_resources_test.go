@@ -298,13 +298,16 @@ func TestWebKitResourceThresholdsAndInvalidSnapshot(t *testing.T) {
 			case "invalid":
 				r = webkitResources{}
 			}
-			s.observeWebKit(h, l, r)
 			hard := kind == "private" || kind == "physical" || kind == "commit"
-			if (ctx.Err() != nil) != hard {
-				t.Fatal("wrong hard-stop decision")
+			if hard {
+				if webkitHardReason(r, s.resourceLimits()) == "" {
+					t.Fatal("hard threshold missed")
+				}
+			} else {
+				s.observeWebKit(h, l, r)
 			}
-			if hard && (len(emitted) != 1 || emitted[0]["code"] != "WEBKIT_RESOURCE_HARD_STOP" || emitted[0]["reason"] == nil) {
-				t.Fatal("hard stop missing diagnostic")
+			if ctx.Err() != nil {
+				t.Fatal("resource check cancelled user context")
 			}
 			if kind == "soft" {
 				s.observeWebKit(h, l, r)
@@ -446,57 +449,6 @@ func TestWebKitRotationOwnerWaitIsCancellableDuringClose(t *testing.T) {
 	}
 }
 
-func TestWebKitHardStopUsesNormalTaskCancellationAndKeepsCheckpoint(t *testing.T) {
-	if runtime.GOOS != "windows" {
-		t.Skip("Windows resource guard")
-	}
-	s := testService(t)
-	fakeWebKitHost(t, s, 0, false, false)
-	s.webkitProbeInterval = 5 * time.Millisecond
-	s.webkitProbe = func(*webkitProcess) (webkitResources, error) {
-		r := healthyWebKitResources()
-		r.PrivateBytes = 9 * webkitGiB
-		return r, nil
-	}
-	s.DriverPath = filepath.Join(t.TempDir(), "driver.js")
-	script := `const input=require('readline').createInterface({input:process.stdin});input.on('line',line=>{const m=JSON.parse(line);if(m.type==='start')console.log(JSON.stringify({type:'rpc',method:'browserEndpoint',id:1}));if(m.method==='cancel'){console.log(JSON.stringify({type:'result',result:{}}));process.exit(0)}});`
-	if err := os.WriteFile(s.DriverPath, []byte(script), 0600); err != nil {
-		t.Fatal(err)
-	}
-	cfg := merge(M{"template": "http://example.invalid/{gameId}", "variables": M{"gameId": []any{"a"}}, "selected": []any{"mac"}, "explore": true, "exploreMode": "manual"})
-	id, err := s.createTask(cfg, map[string][]any{}, 1, "http://example.invalid")
-	if err != nil {
-		t.Fatal(err)
-	}
-	saved, err := s.loadTask(id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = s.start(cfg, saved, false, nil); err != nil {
-		t.Fatal(err)
-	}
-	waitPreflightJob(t, s)
-	if s.job["status"] != "cancelled" {
-		t.Fatal("hard guard did not follow normal stop", s.job["status"])
-	}
-	after, err := s.loadTask(id)
-	if err != nil || after.Row != 0 || after.Path != 0 {
-		t.Fatal("hard stop advanced unfinished checkpoint", err)
-	}
-	if s.webkitHost != nil {
-		t.Fatal("hard stop left host running")
-	}
-	found := false
-	for _, e := range arr(s.job["events"]) {
-		if obj(e)["code"] == "WEBKIT_RESOURCE_HARD_STOP" {
-			found = true
-		}
-	}
-	if !found {
-		t.Fatal("normal stop lacked resource event")
-	}
-}
-
 type webkitQueuedContext struct {
 	context.Context
 	entered chan struct{}
@@ -621,7 +573,6 @@ func TestWebKitProbeReadyOncePerGenerationWithMetrics(t *testing.T) {
 		case "hard":
 			copy.PrivateBytes = 9 * webkitGiB
 			s.cancel = func() {}
-			l.cancel = func() {}
 		}
 		s.observeWebKit(h, l, copy)
 		for _, e := range events[before:] {

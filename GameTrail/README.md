@@ -2,7 +2,7 @@
 
 ## 使用
 
-Windows x64 便携版为 dist/GameTrail-0.7.5.exe（0.7.5）。双击后自动启动本地服务并进入 Wails v3.1.0 原生桌面窗口；主窗口使用一体化标题栏，支持拖动空白区、双击最大化或还原，以及最小化、关闭和边缘缩放。Go 主程序将内嵌的 Playwright 专用 Node 驱动与浏览器解压到本次启动专用的临时目录，正常退出时清理。设置、缓存、报告和已保存的重放任务继续使用原数据目录。发行时只需复制这个 EXE。关闭主窗口（右上角 X 或 Alt+F4）即退出整个程序，即使录制或报告子窗口仍打开；退出时取消任务、保留已保存的重放断点、回收浏览器和驱动并清理本次临时运行目录。单独关闭子窗口不退出主程序。
+Windows x64 便携版为 dist/GameTrail-0.7.6.exe（0.7.6）。双击后自动启动本地服务并进入 Wails v3.1.0 原生桌面窗口；主窗口使用一体化标题栏，支持拖动空白区、双击最大化或还原，以及最小化、关闭和边缘缩放。Go 主程序将内嵌的 Playwright 专用 Node 驱动与浏览器解压到本次启动专用的临时目录，正常退出时清理。设置、缓存、报告和已保存的重放任务继续使用原数据目录。发行时只需复制这个 EXE。关闭主窗口（右上角 X 或 Alt+F4）即退出整个程序，即使录制或报告子窗口仍打开；退出时取消任务、保留已保存的重放断点、回收浏览器和驱动并清理本次临时运行目录。单独关闭子窗口不退出主程序。
 
 历史版本 GameTrail-0.6.9-macOS-arm64.zip 使用 Node/Swift 浏览器工作台包。新版 macOS 构建脚本生成 Wails 桌面 App；本机仅验证了 macOS arm64/amd64 可交叉编译，尚未在 macOS 实机打包验收。历史包解压并双击 GameTrail.app 后，在默认浏览器打开工作台。发行包自带 Node、Chromium、WebKit 和 Apple Vision 文字识别组件。历史浏览器工作台包使用右上角“退出程序”关闭服务；运行中先点“停止”。关闭工作台标签页后，可再次打开应用。
 
@@ -18,7 +18,7 @@ Windows x64 便携版为 dist/GameTrail-0.7.5.exe（0.7.5）。双击后自动�
 5. 任务报告支持勾选多项或全选，确认后删除所选任务的报告、日志和截图。
 6. 在“任务报告”打开某个环境的结束截图，展开成功资源清单，或下载 JSON 和 NDJSON。report.json 中的 runs 数组记录入口、设备、变量和异常数。resources[].runs 可反查各资源出现在哪些环境。events.ndjson 记录时间、运行序号、方法、URL、HTTP 状态、来源和探索事件。报告保留完整 URL，使用生产 token 时需注意报告的存放与分享范围。
 
-Windows 共享 WebKit 默认按最多 8 个驱动/路径会话分批复用；同一驱动重复连接不重复计数。每 2 秒读取自有浏览器进程树资源，累计私有内存达到 6 GiB 时停止接纳新会话，等待正在执行的路径结束，再完整回收旧进程树并预热新批次。达到 8 GiB、系统可用物理内存低于或等于 2 GiB 与总物理内存 10% 中的较大值，或系统提交内存达到 85% 时，程序正常停止整个当前任务并保留已保存的重放断点，需用户决定何时继续；不会自动跳过剩余环境或启动下一任务。采样暂不可用时提示一次并保留 8 会话计数保护。这是进程生命周期及资源压力保护，没有修改或根治 WebKit 原生 DLL 的低内存等待注册缺陷。macOS 和 Chromium 沿用原生命周期。
+Windows 共享 WebKit 默认按最多 8 个驱动/路径会话分批复用；同一驱动重复连接不重复计数。每 2 秒读取自有浏览器进程树资源，累计私有内存达到 6 GiB 时停止接纳新会话，等待正在执行的路径结束，再完整回收旧进程树并预热新批次。达到 8 GiB、系统可用物理内存低于或等于 2 GiB 与总物理内存 10% 中的较大值，或系统提交内存达到 85% 时，程序在当前任务内自动暂停，取消所有正在执行的浏览器会话并回收共享 WebKit 进程树，保留已完成路径、环境及乱序断点。每 2 秒独立读取系统内存；可用物理内存连续 3 次高于上述阈值加 512 MiB 且提交占用低于 80% 后，重新预热 WebKit 并从未完成路径或环境入口自动继续。等待不设最长时间或次数，工作台保持运行状态并显示释放、等待或预热阶段，可随时停止。资源暂停不消耗页面超时或浏览器重建预算。清理失败或有限 6 次预热均失败时明确结束并报告错误。手动录入保留已验证路径，原录制页面关闭，恢复后从入口重新录入未验证路径；自动发现保留已知路径并重新探索当前环境。运行中浏览器树采样暂不可用时提示一次并保留 8 会话计数保护；暂停等待期间系统内存采样失败或不完整时继续等待，重置连续安全次数并最多每分钟提示一次。这是进程生命周期及资源压力保护，没有修改或根治 WebKit 原生 DLL 的低内存等待注册缺陷。macOS 和不含 Windows WebKit 的任务沿用原生命周期。
 
 网络诊断分别记录请求、响应头及正文完成/失败，以 attemptId、requestId 关联；响应头 HTTP 200 不代表正文已完成，GET 静默也不代表登录或游戏业务已就绪。页面脚本告警补充限长脱敏堆栈，原资源清单、缓存与重放等待语义保持不变。
 
@@ -42,7 +42,7 @@ Windows 共享 WebKit 默认按最多 8 个驱动/路径会话分批复用；同
 
 ## 架构和运行边界
 
-Wails v3.1.0 桌面窗口保留原 HTML/CSS/JavaScript 工作台，通过 HTTP JSON 调用 Go 服务。Go 负责设置、任务调度、报告、SQLite 缓存和重放持久化；纯 Go SQLite 驱动为 modernc.org/sqlite。单路径回放的步骤顺序、截图阈值下降、触摸遮罩重试、点击后 GET 等待、后代 frame 验证，以及浏览器重建和入口重试决策由 Go 执行。Playwright 两套锁定版本以私有 Node 驱动运行，通过持久 NDJSON 进程通道接收浏览器操作。Node 保留页面原语、初次导航的 GET 稳定等待、网络和进程观测及实际进程清理；每条回放命令携带浏览器代号，旧会话的迟到结果不能推进新会话。缓存 RPC 由有界工作队列处理，断点和恢复使用独立队列；驱动输出串行写入并合并待发送预览。服务只绑定 127.0.0.1，默认选用空闲端口。
+Wails v3.1.0 桌面窗口保留原 HTML/CSS/JavaScript 工作台，通过 HTTP JSON 调用 Go 服务。Go 负责设置、任务调度、报告、SQLite 缓存和重放持久化；Windows WebKit 内存保护使用每任务协调器统一阻止新环境准入、取消执行代际、等待活动执行回收，再独立采样系统内存并自动重新预热；纯 Go SQLite 驱动为 modernc.org/sqlite。单路径回放的步骤顺序、截图阈值下降、触摸遮罩重试、点击后 GET 等待、后代 frame 验证，以及浏览器重建和入口重试决策由 Go 执行。Playwright 两套锁定版本以私有 Node 驱动运行，通过持久 NDJSON 进程通道接收浏览器操作。Node 保留页面原语、初次导航的 GET 稳定等待、网络和进程观测及实际进程清理；每条回放命令携带浏览器代号，旧会话的迟到结果不能推进新会话。缓存 RPC 由有界工作队列处理，断点和恢复使用独立队列；驱动输出串行写入并合并待发送预览。服务只绑定 127.0.0.1，默认选用空闲端口。
 
 UI 每 600 毫秒按事件序号增量读取最近的请求；完整事件逐行写入任务目录。预览展开且工作台可见时，前端独立请求 /api/preview，按任务和运行序号获取当前环境最新打开页面的 JPEG 截图。列表按运行序号分别展示各实例的浏览器截图，不会发起第二次游戏导航。每个实例在内存中保留最近一帧和采集时间。预览请求立即返回已有 JPEG，首帧未就绪时返回 204。可见工作台的轮询按需触发后台采集，每个实例最多每秒启动一次，录制窗口使用 100 毫秒间隔；同一实例同时只采集一张预览图，正在获取匹配或冻结 JPEG 时跳过预览采集。工作台显示画面距今秒数。
 
@@ -86,7 +86,7 @@ source=network 表示浏览器观察到网络响应，cache 表示本机命中�
 | internal/service/manual_record.go、manual_replay.go | Go 手动录入、验证、重录与逐路径回放状态机 |
 | internal/service/replay_steps.go、browser_recovery.go | Go 单路径回放策略、阈值与遮罩重试、GET/frame 验证、浏览器重建和入口重试决策 |
 | internal/service/cache.go、replay.go、driver.go、service.go | modernc SQLite 缓存/断点、API、NDJSON 浏览器 IPC、文件传输与服务生命周期 |
-| internal/service/webkit_host.go、webkit_resources.go、webkit_resources_windows.go、webkit_resources_other.go、webkit_process_windows.go、webkit_process_other.go | Windows 共享 WebKit 租约批次、图形预热、资源软排空和硬停止；自有树 Win32 只读采样、可信根句柄及有界清理 |
+| internal/service/webkit_host.go、webkit_recovery.go、webkit_resources.go、webkit_resources_windows.go、webkit_resources_other.go、webkit_process_windows.go、webkit_process_other.go | Windows 共享 WebKit 租约批次、图形预热、资源软排空、任务级执行代际与内存暂停自动续跑；自有树 Win32 只读采样、可信根句柄及有界清理 |
 | internal/service/driver_process_windows.go、driver_process_other.go | 环境驱动私有进程隔离；Windows Job 在 Node 退出后回收独立浏览器后代，不影响共享 WebKit 主进程 |
 | internal/pixels/ | 有界并发、可取消的 20/32 像素匹配、PNG 图标轮廓、画布采样、Vision/Tesseract 调用及 TSV 解析 |
 | src/browser-driver.js、browser-session.js、browser-config.js | 私有 Playwright 驱动、持久浏览器会话与页面操作所需缺省参数 |

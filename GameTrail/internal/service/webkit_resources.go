@@ -39,7 +39,7 @@ type webkitLease struct {
 	host     *webkitHost // owned by service.webkitMu
 	released bool
 	jobID    any
-	cancel   context.CancelFunc
+	recovery *webkitRecovery
 	emit     func(M)
 }
 
@@ -50,7 +50,10 @@ func (s *Service) newWebKitLease(emit func(M)) *webkitLease {
 	if s.job != nil {
 		id = s.job["id"]
 	}
-	return &webkitLease{service: s, jobID: id, cancel: s.cancel, emit: emit}
+	if s.recovery != nil && s.recovery.jobID == id {
+		emit = s.recovery.emit
+	}
+	return &webkitLease{service: s, jobID: id, recovery: s.recovery, emit: emit}
 }
 func (h *webkitHost) changedLocked() {
 	if h.changed != nil {
@@ -295,14 +298,21 @@ func (s *Service) observeWebKit(h *webkitHost, l *webkitLease, r webkitResources
 		return false
 	}
 	if reason != "" {
-		if l.cancel != nil {
-			l.cancel()
+		recovery := l.recovery
+		claimed := recovery != nil && s.recovery == recovery && recovery.jobID == l.jobID && recovery.pause()
+		if claimed {
+			h.draining = true
+			h.changedLocked()
+			s.job["resourcePause"] = "releasing"
 		}
 		h.mu.Unlock()
 		s.mu.Unlock()
 		s.webkitMu.Unlock()
 		description := map[string]string{"tree-private": "浏览器进程树私有提交达到保护上限", "system-physical": "系统可用物理内存不足", "system-commit": "系统提交内存接近上限"}[reason]
-		l.event(h, "WEBKIT_RESOURCE_HARD_STOP", "warning", "WebKit 资源保护已正常停止当前任务并保留断点 · "+description, &r, reason)
+		if claimed {
+			l.event(h, "WEBKIT_RESOURCE_PAUSED", "warning", "WebKit 资源保护已暂停执行，释放浏览器并等待内存恢复 · "+description, &r, reason)
+			go s.recoverWebKit(l.recovery, l, h)
+		}
 		return false
 	}
 	announce := r.PrivateBytes >= limits.soft && !h.draining

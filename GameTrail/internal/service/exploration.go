@@ -24,6 +24,7 @@ type exploration struct {
 	library       []any
 	clicks        int
 	pathIndex     int
+	completed     func(int)
 	previous      M
 	rejectedIcons map[string][]M
 	unresponsive  map[string]map[string]M
@@ -521,6 +522,9 @@ func (x *exploration) source() error {
 		}
 		if target == nil {
 			x.event("warning", "找不到 iframe 函数 · "+str(step["name"]))
+			if replay && x.completed != nil {
+				x.completed(i + 1)
+			}
 			continue
 		}
 		label := "尝试"
@@ -573,6 +577,9 @@ func (x *exploration) source() error {
 			}
 			x.event("warning", "函数调用失败 · "+str(step["name"])+" · "+strings.Split(e.Error(), "\n")[0])
 		}
+		if replay && x.completed != nil {
+			x.completed(i + 1)
+		}
 	}
 	return nil
 }
@@ -610,6 +617,9 @@ func (x *exploration) run() error {
 			} else {
 				x.event("action", "重放成功 · "+explorationNames(steps))
 			}
+			if x.completed != nil {
+				x.completed(i + 1)
+			}
 		}
 		return nil
 	}
@@ -619,7 +629,7 @@ func (x *exploration) run() error {
 	}
 	return x.visit(nil, visible)
 }
-func (s *Service) executeExploration(ctx context.Context, run int, start M, library []any, emit func(M), checkpoint func(int) error) (M, []any, error) {
+func (s *Service) executeExploration(ctx context.Context, run int, start M, library []any, emit func(M), checkpoint func(int) error, progress ...*int) (M, []any, error) {
 	var eventMu sync.Mutex
 	parentEmit := emit
 	emit = func(event M) { eventMu.Lock(); defer eventMu.Unlock(); parentEmit(event) }
@@ -632,6 +642,10 @@ func (s *Service) executeExploration(ctx context.Context, run int, start M, libr
 	done := make(chan error, 1)
 	started := false
 	x := &exploration{ctx: ctx, cfg: obj(start["cfg"]), phase: str(obj(start["row"])["phase"]), emit: emit, library: append([]any{}, library...), rejectedIcons: map[string][]M{}, unresponsive: map[string]map[string]M{}}
+	if len(progress) > 0 && progress[0] != nil && x.phase == "replay" {
+		x.pathIndex = *progress[0]
+		x.completed = func(next int) { *progress[0] = next }
+	}
 	ready := func(d *driver) {
 		started = true
 		go func() {

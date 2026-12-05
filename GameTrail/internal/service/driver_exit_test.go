@@ -159,7 +159,7 @@ func TestManualReplayRestartsLostDriver(t *testing.T) {
 				attempts = "4"
 			}
 			data, _ := os.ReadFile(counter)
-			if num(result["replayedPaths"]) != expected || string(data) != attempts || len(checkpoints) != 1 || checkpoints[0] != 1 || warnings == 0 {
+			if num(result["replayedPaths"]) != expected || string(data) != attempts || len(checkpoints) != 2 || checkpoints[0] != 1 || checkpoints[1] != 2 || warnings == 0 {
 				t.Fatalf("result=%v attempts=%s checkpoint=%v warning=%d", result, data, checkpoints, warnings)
 			}
 		})
