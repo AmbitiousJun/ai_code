@@ -281,11 +281,12 @@ function installManualActions() {
     if (index < 0 || !(width > 0 && height > 0)) return;
     return {index,x,y,width,height};
   }
-  function invoke(step, observeTouch = false) {
+  function invoke(step, observeTouch = false, prepareOnly = false) {
     if (step.kind === "DOMAction") {
       const matches = document.querySelectorAll(step.selector);
       const el = matches[0];
       if (matches.length !== 1 || !el.getClientRects().length || el.matches(':disabled,[aria-disabled=true]')) return false;
+      if (prepareOnly) return true;
       el.click();
       return true;
     }
@@ -303,7 +304,7 @@ function installManualActions() {
       const r = canvas.getBoundingClientRect();
       const x = (box.x+box.width*step.x)*r.width, y = (box.y+box.height*step.y)*r.height;
       if (document.elementFromPoint(r.left+x,r.top+y) !== canvas) return false;
-      if (observeTouch) watchTouchReplay(node);
+      if (observeTouch && !prepareOnly) watchTouchReplay(node);
       return {index:Array.from(document.querySelectorAll("canvas")).indexOf(canvas),x,y};
     }
     const matches = bindings(node).filter(h => bindingId(h) === step.key);
@@ -325,6 +326,7 @@ function installManualActions() {
       return event;
     });
     if (args.some((value,i) => step.args[i].kind === "component" && !value)) return false;
+    if (prepareOnly) return true;
     matches[0].emit(args);
     return true;
   }

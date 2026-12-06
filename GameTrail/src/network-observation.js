@@ -36,7 +36,14 @@ function webErrorDetails(event) {
   };
 }
 
-function createNetworkObservation({emit, onRequest = () => {}, onFinished = () => {}, now = () => performance.now()} = {}) {
+function transportErrorCode(message) {
+  if (typeof message !== 'string') return undefined;
+  return message.match(/\bCURL_[A-Z_]+\b/)?.[0]
+    || (message.includes('Failed sending data to the peer') ? 'CURL_SEND_ERROR'
+      : message.includes('Send failed since rewinding of the data stream failed') ? 'CURL_SEND_FAIL_REWIND' : undefined);
+}
+
+function createNetworkObservation({emit, onRequest = () => {}, onFinished = () => {}, onFailed = () => {}, now = () => performance.now()} = {}) {
   const attemptId = randomUUID();
   const requests = new WeakMap();
   let sequence = 0;
@@ -67,14 +74,12 @@ function createNetworkObservation({emit, onRequest = () => {}, onFinished = () =
     });
     context.on('requestfailed', request => {
       const message = safely(() => request.failure()?.errorText);
-      const errorCode = typeof message === 'string'
-        ? message.match(/\bCURL_[A-Z_]+\b/)?.[0]
-          || (message.includes('Failed sending data to the peer') ? 'CURL_SEND_ERROR'
-            : message.includes('Send failed since rewinding of the data stream failed') ? 'CURL_SEND_FAIL_REWIND' : undefined)
-        : undefined;
+      const errorCode = transportErrorCode(message);
       onFinished(request);
-      emit({...base(request), kind: 'failed', message, errorText: message, completed: false,
-        ...(errorCode ? {errorCode} : {})});
+      const failure = {...base(request), kind: 'failed', message, errorText: message, completed: false,
+        ...(errorCode ? {errorCode} : {})};
+      emit(failure);
+      onFailed(request, failure);
     });
     context.on('requestfinished', request => {
       onFinished(request);
@@ -84,4 +89,4 @@ function createNetworkObservation({emit, onRequest = () => {}, onFinished = () =
   return {attemptId, details, response, install};
 }
 
-module.exports = {createNetworkObservation, webErrorDetails, sanitizeDiagnostic};
+module.exports = {createNetworkObservation, webErrorDetails, sanitizeDiagnostic, transportErrorCode};

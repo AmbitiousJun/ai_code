@@ -110,6 +110,7 @@ test('runner preserves GET path deduplication and terminal active removal withou
   context.close = async () => {}; browser.newContext = async () => context; browser.close = async () => {};
   page.frames = () => []; page.screenshot = async () => Buffer.from('');
   const first = request('http://example.invalid/resource?q=1');
+  first.failure = () => ({errorText: 'unrelated network failure'});
   const duplicate = request('http://example.invalid/resource?q=2');
   const cache = {lookup: async () => undefined};
   const module = {exports: {}};

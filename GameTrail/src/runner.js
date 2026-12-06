@@ -5,7 +5,7 @@ const pw = require("playwright"),
   fs = require("node:fs"),
   path = require("node:path");
 const { sleep, loadEntry } = require("./explore");
-const {createNetworkObservation, webErrorDetails} = require("./network-observation");
+const {createNetworkObservation, webErrorDetails, transportErrorCode} = require("./network-observation");
 const staticType = new Set(["script", "stylesheet", "image", "font", "media"]);
 const assetExtension = /\.(?:js|mjs|css|json|wasm|bin|atlas|plist|zip|png|jpe?g|webp|avif|gif|svg|ktx2?|pvr|mp3|ogg|wav|m4a|mp4|webm|woff2?|ttf|otf)$/i;
 const reusable = (req) =>
@@ -113,11 +113,18 @@ async function runAttempt(row, cfg, cache, signal, emit, library, shot, onPrevie
   emit = event => { if (!closing && !signal.aborted) publish(event); };
   signal.addEventListener("abort", stop, { once: true });
   let audioGuard, ctx;
+  let startupRecovery = process.platform === 'win32' && d.engine === 'webkit' && row.phase === 'replay';
   try {
     signal.throwIfAborted();
     let page, lastReply = Date.now(), probing = false;
     const recover = message => {
       if (!closing && !signal.aborted) recovery.abort(Object.assign(Error(message), {code:"ENGINE_RESTART"}));
+    };
+    const recoverStartupTransport = errorCode => {
+      if (!startupRecovery
+        || !['CURL_SEND_ERROR', 'CURL_SEND_FAIL_REWIND'].includes(errorCode) || closing || signal.aborted) return false;
+      recover('WebKit 入口网络发送失败 · ' + errorCode);
+      return true;
     };
     server?.once("close", () => recover("浏览器进程已退出"));
     if (!control?.probeMs || !control?.stallMs) throw Error("缺少 Go 浏览器观测参数");
@@ -174,6 +181,10 @@ async function runAttempt(row, cfg, cache, signal, emit, library, shot, onPrevie
       seen = new Set(),
       pending = new Set(),
       hits = new WeakSet();
+    observed.startupRecovery = {
+      get enabled() { return startupRecovery; },
+      disable() { startupRecovery = false; },
+    };
     if (cfg.explore && cfg.exploreMode === "source")
       await wait(() => ctx.addInitScript(require("./frame-functions").installFrameScanner));
     else if (cfg.explore && !manual) await wait(() => ctx.addInitScript(() => {
@@ -192,6 +203,7 @@ async function runAttempt(row, cfg, cache, signal, emit, library, shot, onPrevie
     page.once("close", () => recover("游戏页面意外关闭"));
     if (row.phase === "replay" || manual?.retryEntry)
       observed.entryRetry = async error => {
+        if (recoverStartupTransport(transportErrorCode(error.message.split('\n')[0]))) signal.throwIfAborted();
         const recoverySignal=control.closeSignal?AbortSignal.any([signal,control.closeSignal]):signal;
         if (!control?.recover) throw Error('缺少 Go 浏览器恢复控制器');
         const decision=await abortable(()=>control.recover({kind:'entry',reason:'入口加载失败 · '+error.message.split('\n')[0],generation,phase:row.phase,engine,closed:!!manual?.isClosed?.()},recoverySignal),recoverySignal);
@@ -252,6 +264,8 @@ async function runAttempt(row, cfg, cache, signal, emit, library, shot, onPrevie
       }
     }, onFinished: (r) => {
       if (observed.active.delete(r)) observed.lastGET = Date.now();
+    }, onFailed: (_request, details) => {
+      recoverStartupTransport(details.errorCode);
     }});
     network.install(ctx);
     ctx.on("response", (r) => {
@@ -329,6 +343,7 @@ async function runAttempt(row, cfg, cache, signal, emit, library, shot, onPrevie
     signal.throwIfAborted();
     return { clicks, frames: observed.frames, uniqueGET: seen.size };
   } finally {
+    startupRecovery = false;
     closing = true;
     clearInterval(monitor);
     try {
