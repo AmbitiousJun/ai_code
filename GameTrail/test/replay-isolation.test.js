@@ -32,7 +32,7 @@ test("慢预览只保留一次在途采集，立即返回旧帧", async () => {
   finish(null);
 });
 
-test("Android 竖屏匹配超时时，并发实例持续回源，两个窗口仍能更新预览", {timeout:60000}, async t => {
+test("Android 竖屏匹配超时时，并发实例持续回源，两个窗口仍能更新预览", {timeout:90000}, async t => {
   const beats = [];
   let held;
   const site = http.createServer((req,res) => {
@@ -73,7 +73,7 @@ test("Android 竖屏匹配超时时，并发实例持续回源，两个窗口仍
   const jobId = (await response.json()).id;
   const frames = [[],[]], polls = [];
   let job, failure;
-  const deadline = Date.now()+28000;
+  const deadline = Date.now()+60000;
   while (Date.now()<deadline) {
     polls.push(Date.now());
     job = (await (await fetch(base+"/api/state")).json()).job;
@@ -90,7 +90,13 @@ test("Android 竖屏匹配超时时，并发实例持续回源，两个窗口仍
     }));
     await delay(100);
   }
+  assert.notEqual(job.status,"running");
   assert.equal(job.done,2);
+  const scan = job.runs.find(row=>row.vars.gameId === "scan");
+  const network = job.runs.find(row=>row.vars.gameId === "network");
+  assert.equal(scan.targetFailures,4);
+  assert.equal(scan.retries,3);
+  assert.match(network.status,/^完成/);
   const compact = (await (await fetch(base+"/api/state?compact=1")).json()).job;
   assert.equal(compact.done, job.runs.length);
   assert.equal(Object.hasOwn(compact, "runs"), false);

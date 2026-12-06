@@ -91,7 +91,7 @@ func (q *environmentQueue) pick(queue []int, active map[int]bool) int {
 func (q *environmentQueue) run(ctx context.Context, cancel context.CancelFunc, initial []int) error {
 	first := append([]int{}, initial...)
 	pending := []int{}
-	active := map[int]bool{} // value is true only for a page-timeout retry
+	active := map[int]bool{} // value is true only for an environment retry
 	type completion struct {
 		index int
 		err   error
@@ -189,7 +189,7 @@ func (q *environmentQueue) run(ctx context.Context, cancel context.CancelFunc, i
 					first = append([]int{result.index}, first...)
 				}
 			} else if ctx.Err() == nil {
-				if pageWaitTimeout(result.err) {
+				if environmentRetryable(result.err) {
 					pending = append(pending, result.index)
 				} else if result.err != nil {
 					failure = result.err

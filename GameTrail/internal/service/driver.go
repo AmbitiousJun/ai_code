@@ -63,6 +63,15 @@ func pageWaitTimeout(err error) bool {
 	return errors.As(err, &failure) && failure.code == "PAGE_WAIT_TIMEOUT"
 }
 
+func replayTargetUnavailable(err error) bool {
+	var failure *driverError
+	return errors.As(err, &failure) && failure.code == "REPLAY_TARGET_UNAVAILABLE"
+}
+
+func environmentRetryable(err error) bool {
+	return pageWaitTimeout(err) || replayTargetUnavailable(err)
+}
+
 type driver struct {
 	processID      int
 	mu             sync.Mutex
