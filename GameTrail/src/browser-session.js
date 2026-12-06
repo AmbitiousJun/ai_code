@@ -334,13 +334,19 @@ class BrowserSession {
       const game=args.template.game,frame=game&&resolveFrame(page,game.route,this.row.vars.lang);
       const watch=observed.hasTouch&&frame&&await frame.evaluate(index=>window.__gtManual?.watchPixelTouch(index),game.index).catch(()=>false);
       let receipt;
-      try {signal.throwIfAborted();if (args.remaining != null && Date.now()>=deadline) return {targetMoved:true};await clickPoint(page,args.point,observed.hasTouch);}
+      try {signal.throwIfAborted();if (args.remaining != null && Date.now()>=deadline) return {targetMoved:true};observed.startupRecovery?.disable();await clickPoint(page,args.point,observed.hasTouch);}
       finally {if(watch)receipt=await frame.evaluate(()=>window.__gtManual?.finishPixelTouch()).catch(()=>null);}
       return {maskOnly:!!receipt?.maskOnly,summary:receipt?.summary,hasTouch:observed.hasTouch};
     }
     if (method === 'replay-invoke') {
       const step=args.step,frame=resolveFrame(page,step.route||[],this.row.vars.lang);
       if (!frame) return {ok:false};
+      if (observed.startupRecovery?.enabled) {
+        const ready = await frame.evaluate(step=>window.__gtManual?.invoke(step,true,true),step);
+        signal.throwIfAborted();
+        if (!ready) return {ok:false};
+        observed.startupRecovery.disable();
+      }
       const result=await frame.evaluate(step=>window.__gtManual?.invoke(step,true),step);
       if (!result || step.kind!=='CocosTouch') return {ok:!!result};
       const canvas=frame.locator('canvas').nth(result.index),options={position:{x:result.x,y:result.y},timeout:args.timeout};
