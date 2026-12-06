@@ -57,16 +57,19 @@ func (r *replayMachine) call(ctx context.Context, method string, args M) (M, err
 }
 
 func (r *replayMachine) event(message string) { r.emit(M{"kind": "action", "message": message}) }
-func (r *replayMachine) diagnostic(ctx context.Context, message string, template M, scan M) error {
+func (r *replayMachine) diagnostic(ctx context.Context, message string, template M, scan M, targetUnavailable bool) error {
 	_, err := r.call(ctx, "replay-diagnostic", M{"message": message, "template": template})
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	if explorationRestart(err) {
+	if explorationRestart(err) || errors.Is(err, context.Canceled) {
 		return err
 	}
 	if best := obj(scan["best"]); scan["best"] != nil {
 		message += fmt.Sprintf(" · 最佳采样候选 %.1f%%，倍率 %.2f", 100*(1-num(best["score"])/255), num(best["w"])/num(template["width"]))
+	}
+	if targetUnavailable {
+		return &driverError{code: "REPLAY_TARGET_UNAVAILABLE", message: message}
 	}
 	return errors.New(message)
 }
@@ -160,7 +163,7 @@ func (r *replayMachine) run(ctx context.Context, path M) error {
 					if minimum < threshold {
 						r.event(fmt.Sprintf("第 %d 步%s最低相似度降至 %g%%", i+1, label, minimum))
 						if previousCount == 0 && len(hits) > 2 {
-							return r.diagnostic(ctx, fmt.Sprintf("第 %d 步%s降低相似度后从 0 个变为至少 3 个目标，跳过路径 · %s", i+1, label, str(step["name"])), template, lastScan)
+							return r.diagnostic(ctx, fmt.Sprintf("第 %d 步%s降低相似度后从 0 个变为至少 3 个目标，无法确定唯一目标 · %s", i+1, label, str(step["name"])), template, lastScan, true)
 						}
 					}
 					threshold, previousCount = minimum, len(hits)
@@ -192,7 +195,7 @@ func (r *replayMachine) run(ctx context.Context, path M) error {
 					} else if receipt["maskOnly"] == true {
 						reason := fmt.Sprintf("第 %d 步触摸被 ScrollForMask 遮罩接收%s", i+1, detail)
 						if retriedMask {
-							return r.diagnostic(ctx, reason+" · 重试后仍被拦截，跳过路径", template, lastScan)
+							return r.diagnostic(ctx, reason+" · 重试后仍被拦截，跳过路径", template, lastScan, false)
 						}
 						retriedMask = true
 						r.event(reason + " · 重新匹配本步")
@@ -231,7 +234,7 @@ func (r *replayMachine) run(ctx context.Context, path M) error {
 		}
 		if !ok {
 			if !pixel {
-				return fmt.Errorf("第 %d 步无法定位 · %s", i+1, str(step["name"]))
+				return &driverError{code: "REPLAY_TARGET_UNAVAILABLE", message: fmt.Sprintf("第 %d 步无法定位 · %s", i+1, str(step["name"]))}
 			}
 			detail := "始终未找到达标目标"
 			if lastScan == nil {
@@ -243,7 +246,7 @@ func (r *replayMachine) run(ctx context.Context, path M) error {
 			} else if maxCount == 1 {
 				detail = "到时才找到目标"
 			}
-			return r.diagnostic(ctx, fmt.Sprintf("第 %d 步等待唯一%s匹配超时 · %s · %s", i+1, label, str(step["name"]), detail), template, lastScan)
+			return r.diagnostic(ctx, fmt.Sprintf("第 %d 步等待唯一%s匹配超时 · %s · %s", i+1, label, str(step["name"]), detail), template, lastScan, true)
 		}
 		if checkpoint {
 			r.event(fmt.Sprintf("已通过第 %d 步检查点 · %s", i+1, str(step["name"])))

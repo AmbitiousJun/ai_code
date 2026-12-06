@@ -255,6 +255,7 @@ func (s *Service) runJob(ctx context.Context, cancel context.CancelFunc, job, cf
 		initialized                bool
 		explorationPath            int
 		summary                    M
+		retryCode                  string
 	}
 	states := make([]environmentAttempt, len(rows))
 	rerecordFailed := false
@@ -310,7 +311,7 @@ func (s *Service) runJob(ctx context.Context, cancel context.CancelFunc, job, cf
 			}
 			ev = copyEvent
 			ev["run"] = run
-			if ev["kind"] == "warning" && ev["code"] != "PAGE_WAIT_TIMEOUT" || ev["kind"] == "failed" || num(ev["status"]) >= 400 {
+			if ev["kind"] == "warning" && ev["code"] != "PAGE_WAIT_TIMEOUT" && ev["code"] != "REPLAY_TARGET_UNAVAILABLE" || ev["kind"] == "failed" || num(ev["status"]) >= 400 {
 				issues++
 			}
 			if ev["diagnostic"] != nil {
@@ -329,7 +330,7 @@ func (s *Service) runJob(ctx context.Context, cancel context.CancelFunc, job, cf
 			s.mu.Unlock()
 		}()
 		if state.attempts > 1 {
-			emit(M{"kind": "action", "code": "PAGE_WAIT_TIMEOUT", "retry": state.attempts - 1, "message": fmt.Sprintf("开始队尾重试 %d/3 · %s", state.attempts-1, title)})
+			emit(M{"kind": "action", "code": state.retryCode, "retry": state.attempts - 1, "message": fmt.Sprintf("开始队尾重试 %d/3 · %s", state.attempts-1, title)})
 		}
 		emit(M{"kind": "run", "message": title})
 		isReplay := cfg["explore"] == true && cfg["exploreMode"] == "manual" && row["phase"] == "replay"
@@ -406,7 +407,7 @@ func (s *Service) runJob(ctx context.Context, cancel context.CancelFunc, job, cf
 				groups[g] = updated
 				groupMu.Unlock()
 			}
-			state.attempts-- // Resource pauses do not spend page timeout retries.
+			state.attempts-- // Resource pauses do not spend environment retries.
 			state.issues = issues
 			if row["phase"] == "record" {
 				emit(M{"kind": "action", "code": "WEBKIT_RECORD_RELOAD", "message": "内存保护已关闭原录制页面，已验证路径已保留；恢复后从入口重新录入未验证路径"})
@@ -420,20 +421,25 @@ func (s *Service) runJob(ctx context.Context, cancel context.CancelFunc, job, cf
 				summary[k] = v
 			}
 		}
-		if pageWaitTimeout(err) && ctx.Err() == nil {
+		if environmentRetryable(err) && ctx.Err() == nil {
 			if (row["phase"] == "record" || row["phase"] == "discover") && updated != nil {
 				groupMu.Lock()
 				groups[g] = updated
 				groupMu.Unlock()
 			}
-			summary["timeouts"] = num(summary["timeouts"]) + 1
+			code, reason, counter := "PAGE_WAIT_TIMEOUT", "页面等待超时", "timeouts"
+			if replayTargetUnavailable(err) {
+				code, reason, counter = "REPLAY_TARGET_UNAVAILABLE", "重放目标匹配失败", "targetFailures"
+			}
+			state.retryCode = code
+			summary[counter] = num(summary[counter]) + 1
 			if state.attempts <= 3 {
-				emit(M{"kind": "warning", "code": "PAGE_WAIT_TIMEOUT", "retry": state.attempts, "message": fmt.Sprintf("页面等待超时，已排到队尾等待重试 %d/3 · %s", state.attempts, title)})
+				emit(M{"kind": "warning", "code": code, "retry": state.attempts, "message": fmt.Sprintf("%s，已排到队尾等待重试 %d/3 · %s · %s", reason, state.attempts, title, err.Error())})
 				state.issues = issues
 				return err
 			}
-			summary["code"] = "PAGE_WAIT_TIMEOUT"
-			emit(M{"kind": "failed", "code": "PAGE_WAIT_TIMEOUT", "message": "页面等待超时，3 次队尾重试已耗尽，环境失败 · " + title})
+			summary["code"] = code
+			emit(M{"kind": "failed", "code": code, "message": reason + "，3 次队尾重试已耗尽，环境失败 · " + title})
 			if isReplay {
 				if checkpointErr := checkpoint(-1); checkpointErr != nil {
 					return checkpointErr
@@ -477,7 +483,7 @@ func (s *Service) runJob(ctx context.Context, cancel context.CancelFunc, job, cf
 		job["runs"] = append(arr(job["runs"]), summary)
 		job["done"] = num(job["done"]) + 1
 		s.mu.Unlock()
-		if err != nil && !pageWaitTimeout(err) && ctx.Err() == nil && (isReplay || saved != nil && row["phase"] == "record") {
+		if err != nil && !environmentRetryable(err) && ctx.Err() == nil && (isReplay || saved != nil && row["phase"] == "record") {
 			return err
 		}
 		return nil

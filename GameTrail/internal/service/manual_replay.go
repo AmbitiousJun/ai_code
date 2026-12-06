@@ -112,6 +112,12 @@ func (s *Service) executeManualReplay(ctx context.Context, run int, start M, pat
 			return nil, err
 		}
 		if stepErr != nil && ctx.Err() == nil {
+			if replayTargetUnavailable(stepErr) {
+				if checkpointErr := checkpoint(i); checkpointErr != nil {
+					return nil, checkpointErr
+				}
+				return M{"replayedPaths": replayed, "frames": frames, "uniqueGET": len(urls)}, stepErr
+			}
 			emit(M{"kind": "warning", "message": fmt.Sprintf("批量重放路径 %d 失败 · %s", i+1, stepErr.Error())})
 		}
 
