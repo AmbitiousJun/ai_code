@@ -138,6 +138,15 @@ func TestTargetRetryStopContinueAndQueueStatistics(t *testing.T) {
 	if saved.Row != 0 || saved.Path != 1 || saved.Progress[1] != -1 || saved.Progress[2] != -1 {
 		t.Fatal("target failure advanced current path or lost other environments", saved)
 	}
+	// Scheduler admission precedes child start; wait until the gated retry really started.
+	manualJob(t, s, func(M) bool {
+		for _, event := range timeoutLog(t, path) {
+			if event["kind"] == "start" && event["url"] == "https://example.invalid/a/1" && event["phase"] == "replay" && num(event["attempt"]) == 3 {
+				return true
+			}
+		}
+		return false
+	})
 	if status, _ := call(t, s, "POST", "/api/stop", "{}"); status != 200 {
 		t.Fatal(status)
 	}

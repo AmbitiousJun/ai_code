@@ -557,11 +557,11 @@ details {
   border-radius: 8px;
   margin: 18px 0;
 }
-#manualNote {
+.manual-note {
   color: var(--muted);
   font-size: 12px;
 }
-#manualControls {
+.manual-controls {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
@@ -1104,3 +1104,5 @@ button:not(.secondary):not([data-view]):not([data-window-action]):hover {
 :root[data-connection="offline"] .connection-dot {
   background: var(--bad);
 }
+
+.manual-card + .manual-card { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--edge); }

@@ -2,8 +2,10 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
 	_ "embed"
 	"encoding/binary"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -82,7 +84,11 @@ func (b *desktopBridge) register(mux *http.ServeMux) {
 		}
 		key, title := target.String(), "GameTrail 报告"
 		if target.Path == "/record.html" {
-			key, title = "record", "GameTrail 录制"
+			key, title = recordWindowKey(target.Fragment), "GameTrail 录制"
+			if key == "" {
+				http.Error(w, "missing recording session", 400)
+				return
+			}
 		} else if !strings.HasPrefix(target.Path, "/reports/") || (!strings.HasSuffix(target.Path, ".png") && !strings.HasSuffix(target.Path, ".svg")) {
 			http.Error(w, "unsupported local window", 400)
 			return
@@ -109,9 +115,14 @@ func (b *desktopBridge) register(mux *http.ServeMux) {
 		if !b.allowed(w, r) {
 			return
 		}
+		key := recordWindowKey(r.URL.Query().Get("session"))
+		if key == "" {
+			http.Error(w, "missing recording session", 400)
+			return
+		}
 		b.mu.Lock()
-		entry := b.windows["record"]
-		delete(b.windows, "record")
+		entry := b.windows[key]
+		delete(b.windows, key)
 		if entry != nil {
 			entry.closed.Store(true)
 		}
@@ -140,4 +151,12 @@ func (b *desktopBridge) register(mux *http.ServeMux) {
 		}
 		w.WriteHeader(204)
 	})
+}
+
+// Identity is exact: an empty or unknown session never targets another window.
+func recordWindowKey(session string) string {
+	if strings.TrimSpace(session) == "" {
+		return ""
+	}
+	return fmt.Sprintf("record:%x", sha256.Sum256([]byte(session)))
 }

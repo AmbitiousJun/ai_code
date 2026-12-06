@@ -36,6 +36,8 @@ type Service struct {
 	OnQuit                                func()
 	closed                                bool
 	manual                                *manualRecord
+	manuals                               map[int]*manualRecord
+	manualViews                           map[int]M
 	webkitMu, webkitCloseMu               sync.Mutex
 	webkitHost                            *webkitHost
 	webkitGeneration                      uint64
@@ -398,9 +400,7 @@ func (s *Service) route(w http.ResponseWriter, r *http.Request, d M) (any, error
 			s.mu.Unlock()
 			return ok(M{"ok": true})
 		case "/api/manual", "/api/record-input":
-			s.mu.Lock()
-			manual := s.manual
-			s.mu.Unlock()
+			manual := s.manualForToken(d["token"])
 			if manual == nil {
 				return bad(errors.New("当前没有待处理的录入操作"))
 			}
@@ -482,16 +482,15 @@ func (s *Service) route(w http.ResponseWriter, r *http.Request, d M) (any, error
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		if s.job != nil {
-			v := obj(s.job["manual"])
-			if v["session"] != "" && v["session"] == q.Get("session") {
-				return ok(M{"token": v["token"], "note": v["note"], "paused": v["paused"], "job": s.job["id"], "run": num(s.job["done"]) + 1})
+			for _, v := range s.manualViews {
+				if str(v["session"]) != "" && v["session"] == q.Get("session") {
+					return ok(M{"token": v["token"], "note": v["note"], "paused": v["paused"], "job": s.job["id"], "run": v["run"], "groupLabel": v["groupLabel"], "device": v["device"]})
+				}
 			}
 		}
 		return ok(nil)
 	case "/api/record-freeze":
-		s.mu.Lock()
-		manual := s.manual
-		s.mu.Unlock()
+		manual := s.manualForToken(q.Get("token"))
 		if manual == nil {
 			return nil, errors.New("录制已结束"), 409
 		}

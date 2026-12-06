@@ -4,12 +4,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
 	"time"
 )
 
 type manualRecord struct {
+	run                                                  int
+	groupLabel                                           string
+	device                                               any
 	mu                                                   sync.Mutex
 	service                                              *Service
 	driver                                               *driver
@@ -28,16 +32,55 @@ type manualRecord struct {
 	frames, replayed                                     int
 }
 
+// Snapshots are owned by service.mu; never acquire manual.mu under it.
 func (m *manualRecord) publishLocked() {
-	m.service.mu.Lock()
-	if m.service.job != nil {
-		if m.view == nil {
-			m.service.job["manual"] = nil
-		} else {
-			m.service.job["manual"] = clone(m.view)
+	s := m.service
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.manualViews == nil {
+		s.manualViews = map[int]M{}
+	}
+	if m.view == nil {
+		delete(s.manualViews, m.run)
+	} else {
+		v := clone(m.view)
+		v["run"], v["groupLabel"], v["device"] = m.run, m.groupLabel, m.device
+		s.manualViews[m.run] = v
+	}
+	s.syncManualsLocked()
+}
+func (s *Service) syncManualsLocked() {
+	runs := []int{}
+	for run := range s.manuals {
+		runs = append(runs, run)
+	}
+	sort.Ints(runs)
+	s.manual = nil
+	if len(runs) > 0 {
+		s.manual = s.manuals[runs[0]]
+	}
+	views := []any{}
+	for _, run := range runs {
+		if v := s.manualViews[run]; v != nil {
+			views = append(views, v)
 		}
 	}
-	m.service.mu.Unlock()
+	if s.job != nil {
+		s.job["manuals"], s.job["manual"] = views, nil
+		if len(views) > 0 {
+			s.job["manual"] = views[0]
+		}
+	}
+}
+func (s *Service) manualForToken(token any) *manualRecord {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for run, v := range s.manualViews {
+		if token != nil && token != "" && v["token"] == token {
+			return s.manuals[run]
+		}
+	}
+	return nil
 }
 func (m *manualRecord) namesLocked() []any {
 	out := []any{}
@@ -333,7 +376,13 @@ func (m *manualRecord) interact(ctx context.Context, d *driver, action string, p
 	return "open", note, nil
 }
 func (s *Service) executeManualRecord(ctx context.Context, run int, start M, library []any, emit func(M)) (result M, updated []any, failure error) {
-	m := &manualRecord{service: s, cfg: obj(start["cfg"]), library: append([]any{}, library...), emit: emit, urls: map[string]bool{}, selectedPath: -1}
+	row := obj(start["row"])
+	g := str(row["group"])
+	label := "环境 " + g
+	if str(row["primary"]) != "" {
+		label = str(row["primary"]) + "=" + g
+	}
+	m := &manualRecord{run: run, groupLabel: label, device: clone(obj(row["device"])), service: s, cfg: obj(start["cfg"]), library: append([]any{}, library...), emit: emit, urls: map[string]bool{}, selectedPath: -1}
 	defer func() {
 		if pageWaitTimeout(failure) || ctx.Err() != nil {
 			m.mu.Lock()
@@ -342,15 +391,18 @@ func (s *Service) executeManualRecord(ctx context.Context, run int, start M, lib
 		}
 	}()
 	s.mu.Lock()
-	s.manual = m
+	if s.manuals == nil {
+		s.manuals = map[int]*manualRecord{}
+	}
+	s.manuals[run] = m
+	s.syncManualsLocked()
 	s.mu.Unlock()
 	defer func() {
 		s.mu.Lock()
-		if s.manual == m {
-			s.manual = nil
-			if s.job != nil {
-				s.job["manual"] = nil
-			}
+		if s.manuals[run] == m {
+			delete(s.manuals, run)
+			delete(s.manualViews, run)
+			s.syncManualsLocked()
 		}
 		s.mu.Unlock()
 	}()

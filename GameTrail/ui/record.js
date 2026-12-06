@@ -22,6 +22,8 @@ async function watch() {
         }
       } else {
         token = state.token;
+        const device = typeof state.device === "string" ? state.device : state.device?.name || state.device?.id;
+        document.title = [state.groupLabel, device, "GameTrail 录制"].filter(Boolean).join(" · ");
         paused = state.paused;
         pause.textContent = paused ? "继续录入" : "暂停录入";
         pause.disabled = busy || selecting;
@@ -159,7 +161,7 @@ for (const [button,action] of [[finish,"finish"],[discard,"discard"]]) {
     if (busy || ended) return;
     busy = true;
     finish.disabled = discard.disabled = true;
-    try { await post("/api/manual",{token,action}); ended = true; await window.gameTrailDesktopReady; if(window.GameTrailDesktop) await window.GameTrailDesktop.close(); else window.close(); }
+    try { await post("/api/manual",{token,action}); ended = true; await window.gameTrailDesktopReady; if(window.GameTrailDesktop) await window.GameTrailDesktop.close(session); else window.close(); }
     catch (err) { busy = false; statusText.textContent = err.message; }
   };
 }
