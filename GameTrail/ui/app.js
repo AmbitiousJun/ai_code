@@ -595,70 +595,90 @@ function updatePreview(job) {
     previewCards.delete(key);
   }
 }
-let manualToken;
+const manualCards = new Map();
 function renderManual(job) {
-  const m = job?.manual;
-  $("manual").hidden = !m;
-  if (!m) {
-    manualToken = null;
-    return;
-  }
-  $("manualTitle").textContent = job.paths.groupLabel + " · 手动录入";
-  $("manualNote").textContent =
-    m.note ||
-    "可先在下方实时预览中观察游戏。点击“录入当前画面”接管当前游戏，也可跳过此游戏。";
-  if (manualToken === m.token) return;
-  manualToken = m.token;
-  const controls = $("manualControls");
-  controls.replaceChildren();
-  function button(label, action, index) {
-    const b = create("button", label);
-    b.onclick = async () => {
-      if (action === "record" || action === "reopen") {
-        await window.gameTrailDesktopReady;
-        if (window.GameTrailDesktop) {
-          try {
-            await window.GameTrailDesktop.open(
+  const manuals = Array.isArray(job?.manuals) ? job.manuals : job?.manual ? [job.manual] : [];
+  const host = $("manual");
+  host.hidden = !manuals.length;
+  const live = new Set();
+  for (const m of manuals) {
+    const key = String(m.run ?? m.session ?? m.token);
+    live.add(key);
+    let card = manualCards.get(key);
+    if (!card) {
+      const el = create("section");
+      el.className = "manual-card";
+      el.dataset.run = m.run ?? "";
+      const title = create("h2"), note = create("p"), controls = create("div");
+      note.className = "manual-note";
+      note.setAttribute("role", "status");
+      controls.className = "manual-controls";
+      el.append(title, note, controls);
+      host.append(el);
+      card = {el, title, note, controls};
+      manualCards.set(key, card);
+    }
+    const device = typeof m.device === "string" ? m.device : m.device?.name || m.device?.id || "";
+    card.title.textContent = [m.groupLabel || job?.paths?.groupLabel, device, "手动录入"].filter(Boolean).join(" · ");
+    card.note.textContent = m.note || "可先在下方实时预览中观察游戏。点击“录入当前画面”接管当前游戏，也可跳过此游戏。";
+    const signature = JSON.stringify([m.token, m.session, m.allowed, m.paths]);
+    if (card.signature === signature) continue;
+    card.signature = signature;
+    const controls = card.controls;
+    controls.replaceChildren();
+    function button(label, action, index) {
+      const b = create("button", label);
+      b.onclick = async () => {
+        if (action === "record" || action === "reopen") {
+          await window.gameTrailDesktopReady;
+          if (window.GameTrailDesktop) {
+            try {
+              await window.GameTrailDesktop.open(
+                "/record.html#" + (m.session || m.token),
+              );
+            } catch (error) {
+              show(error);
+              return;
+            }
+          } else {
+            const windowRef = window.open(
               "/record.html#" + (m.session || m.token),
+              "GameTrailRecorder-" + (m.session || m.token),
+              "popup,width=1060,height=760",
             );
-          } catch (error) {
-            show(error);
-            return;
+            if (!windowRef) {
+              show(Error("请允许本站打开录制窗口"));
+              return;
+            }
+            windowRef.focus();
           }
-        } else {
-          const windowRef = window.open(
-            "/record.html#" + (m.session || m.token),
-            "GameTrailRecorder",
-            "popup,width=1060,height=760",
-          );
-          if (!windowRef) {
-            show(Error("请允许本站打开录制窗口"));
-            return;
-          }
-          windowRef.focus();
+          if (action === "reopen") return;
         }
-        if (action === "reopen") return;
-      }
-      for (const el of controls.children) el.disabled = true;
-      try {
-        await api("/api/manual", { token: m.token, action, index });
-      } catch (e) {
-        manualToken = null;
-        show(e);
-      }
-    };
-    controls.append(b);
+        for (const el of controls.children) el.disabled = true;
+        try {
+          await api("/api/manual", { token: m.token, action, index });
+        } catch (e) {
+          card.signature = null;
+          for (const el of controls.children) el.disabled = false;
+          show(e);
+        }
+      };
+      controls.append(b);
+    }
+    if ((m.allowed || []).includes("record")) button("录入当前画面", "record");
+    if (m.session) button("打开录制窗口", "reopen");
+    if ((m.allowed || []).includes("rerecord")) button("从入口重新录制", "rerecord");
+    if ((m.allowed || []).includes("reset")) button("重新预览入口", "reset");
+    if ((m.allowed || []).includes("trial"))
+      (m.paths || []).forEach((name, i) => button("从入口试播 · " + name, "trial", i));
+    if ((m.allowed || []).includes("finish")) button("结束录制并验证", "finish");
+    if ((m.allowed || []).includes("discard")) button("放弃这条路径", "discard");
+    if ((m.allowed || []).includes("done"))
+      button((m.paths || []).length ? "录入完毕，继续" : "跳过此游戏", "done");
   }
-  if (m.allowed.includes("record")) button("录入当前画面", "record");
-  if (m.session) button("打开录制窗口", "reopen");
-  if (m.allowed.includes("rerecord")) button("从入口重新录制", "rerecord");
-  if (m.allowed.includes("reset")) button("重新预览入口", "reset");
-  if (m.allowed.includes("trial"))
-    m.paths.forEach((name, i) => button("从入口试播 · " + name, "trial", i));
-  if (m.allowed.includes("finish")) button("结束录制并验证", "finish");
-  if (m.allowed.includes("discard")) button("放弃这条路径", "discard");
-  if (m.allowed.includes("done"))
-    button(m.paths.length ? "录入完毕，继续" : "跳过此游戏", "done");
+  for (const [key, card] of manualCards) {
+    if (!live.has(key)) { card.el.remove(); manualCards.delete(key); }
+  }
 }
 let replayViewKey = "";
 async function editRerun(task) {

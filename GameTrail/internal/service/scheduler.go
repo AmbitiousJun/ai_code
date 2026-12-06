@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -258,7 +259,7 @@ func (s *Service) runJob(ctx context.Context, cancel context.CancelFunc, job, cf
 		retryCode                  string
 	}
 	states := make([]environmentAttempt, len(rows))
-	rerecordFailed := false
+	var rerecordFailed atomic.Bool
 	execute := func(executionCtx context.Context, index int) error {
 		defer recovery.leave()
 		if ctx.Err() != nil {
@@ -446,7 +447,7 @@ func (s *Service) runJob(ctx context.Context, cancel context.CancelFunc, job, cf
 				}
 			}
 			if saved != nil && row["phase"] == "record" {
-				rerecordFailed = true
+				rerecordFailed.Store(true)
 			}
 		}
 		if err == nil {
@@ -524,7 +525,7 @@ func (s *Service) runJob(ctx context.Context, cancel context.CancelFunc, job, cf
 		}
 		if len(recordIndices) > 0 {
 			failure = queue.run(ctx, cancel, recordIndices)
-			if failure == nil && ctx.Err() == nil && rerecordFailed {
+			if failure == nil && ctx.Err() == nil && rerecordFailed.Load() {
 				failure = errors.New("选中组重新录入失败，已保留原保存任务，本次不进入批量重放")
 			}
 			if failure == nil && ctx.Err() == nil && len(recordings) > 0 {
@@ -618,6 +619,7 @@ func (s *Service) runJob(ctx context.Context, cancel context.CancelFunc, job, cf
 	job["status"] = status
 	job["active"] = ""
 	job["manual"] = nil
+	job["manuals"] = []any{}
 	job["resourcePause"] = ""
 	job["retryPending"], job["retrying"], job["activeInstances"] = 0, 0, 0
 	if job["replayId"] != nil {

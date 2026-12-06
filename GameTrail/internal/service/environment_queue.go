@@ -31,9 +31,10 @@ func newEnvironmentQueue(s *Service, job M, rows []M, recovery *webkitRecovery, 
 func parallelEnvironment(row M) bool { return row["phase"] == "load" || row["phase"] == "replay" }
 
 // A primary replay may cross the original first-variable batch. All other
-// phases retain their ordering barriers, and recording/discovery are exclusive.
+// phases retain their ordering barriers. Discovery remains exclusive; recording
+// admits up to two environments within its separate stage.
 func sameEnvironmentStage(a, b M) bool {
-	return parallelEnvironment(a) && a["phase"] == b["phase"] &&
+	return (parallelEnvironment(a) || a["phase"] == "record") && a["phase"] == b["phase"] &&
 		(a["phase"] != "replay" || str(a["primary"]) != "" || a["batch"] == b["batch"])
 }
 
@@ -63,14 +64,17 @@ func (q *environmentQueue) pick(queue []int, active map[int]bool) int {
 			return -1
 		}
 	}
-	if !parallelEnvironment(row) || row["phase"] != "replay" || str(row["primary"]) == "" {
+	if row["phase"] != "replay" {
 		return first
 	}
-	counts := map[string]int{}
+	counts, devices := map[string]int{}, map[string]int{}
 	for index := range active {
-		counts[str(q.rows[index]["group"])]++
+		if str(row["primary"]) != "" {
+			counts[str(q.rows[index]["group"])]++
+		}
+		devices[str(obj(q.rows[index]["device"])["id"])]++
 	}
-	best, score := first, counts[str(row["group"])]
+	best, score, deviceScore := first, counts[str(row["group"])], devices[str(obj(row["device"])["id"])]
 	for pos := first + 1; pos < len(queue); pos++ {
 		index := queue[pos]
 		candidate := q.rows[index]
@@ -81,8 +85,9 @@ func (q *environmentQueue) pick(queue []int, active map[int]bool) int {
 			break
 		}
 		count := counts[str(candidate["group"])]
-		if count < score || count == score && index < queue[best] {
-			best, score = pos, count
+		deviceCount := devices[str(obj(candidate["device"])["id"])]
+		if count < score || count == score && (deviceCount < deviceScore || deviceCount == deviceScore && index < queue[best]) {
+			best, score, deviceScore = pos, count, deviceCount
 		}
 	}
 	return best
@@ -132,7 +137,11 @@ func (q *environmentQueue) run(ctx context.Context, cancel context.CancelFunc, i
 			// Stop, target adjustment, and recovery admission share their owning
 			// locks, so no waiting goroutines or post-stop admissions are needed.
 			q.s.mu.Lock()
-			if ctx.Err() != nil || q.job["stopping"] == true || float64(len(active)) >= num(q.job["replayConcurrency"]) {
+			limit := num(q.job["replayConcurrency"])
+			if q.rows[index]["phase"] == "record" && limit > 2 {
+				limit = 2
+			}
+			if ctx.Err() != nil || q.job["stopping"] == true || float64(len(active)) >= limit {
 				q.s.mu.Unlock()
 				break
 			}

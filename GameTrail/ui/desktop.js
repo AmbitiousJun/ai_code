@@ -9,7 +9,7 @@ window.gameTrailDesktopReady = (async () => {
     if (!result.ok) throw Error(await result.text() || '桌面窗口操作失败');
   };
   const open = url => request('/api/desktop/open?url=' + encodeURIComponent(url), {method:'POST'});
-  window.GameTrailDesktop = {open, close:() => request('/api/desktop/close-record', {method:'POST'})};
+  window.GameTrailDesktop = {open, close:(session = location.hash.slice(1)) => request('/api/desktop/close-record?session=' + encodeURIComponent(session), {method:'POST'})};
   document.documentElement.dataset.desktop = 'true';
   const titlebar = document.querySelector('.app-titlebar');
   if (titlebar) {
