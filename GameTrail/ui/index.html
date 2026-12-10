@@ -373,6 +373,13 @@
       <button type="submit" id="rerunStart">保存并从头重跑</button>
     </form>
   </dialog>
+  <dialog id="startDialog" class="start-dialog" aria-labelledby="startTitle" aria-describedby="startDescription">
+    <button type="button" id="startClose" class="secondary dialog-close" aria-label="关闭启动确认"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg></button>
+    <h2 id="startTitle">启动前清除缓存？</h2>
+    <p id="startDescription">仅清除已缓存的资源文件，保留任务配置、重放任务和报告。清除成功后开始运行。</p>
+    <p id="startError" role="alert" hidden></p>
+    <div class="dialog-actions"><button type="button" id="startCancel" class="secondary" autofocus>取消</button><button type="button" id="startDirect" class="secondary">直接运行</button><button type="button" id="startClear">清除缓存并运行</button></div>
+  </dialog>
   <dialog id="deleteDialog" class="delete-dialog" aria-labelledby="deleteTitle" aria-describedby="deleteDescription deleteScope">
     <button type="button" id="deleteClose" class="secondary dialog-close" aria-label="关闭删除确认"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg></button>
     <div class="delete-warning" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m12 3 10 18H2L12 3Z" /><path d="M12 9v5m0 3h.01" /></svg></div>

@@ -31,7 +31,7 @@ test('真实工作台：折叠、并发增减和停止状态', { timeout: 120000
   await page.locator('#template').fill(`http://127.0.0.1:${site.address().port}/{gameId}`);
   await page.locator('#variables').fill('gameId=a,b,c,d,e');
   await page.locator('#replayConcurrency').fill('1');
-  await page.locator('#start').click();
+  await page.locator('#start').click();await page.locator("#startDirect").click();
   await page.waitForFunction(()=>!document.querySelector('#liveConcurrency').disabled,{timeout:30000});
   await page.waitForFunction(()=>document.querySelector('#concurrencyState').textContent.includes('运行 1'),{timeout:30000});
   await page.locator('#toggleConfig span').click();

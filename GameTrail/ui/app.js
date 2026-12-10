@@ -38,6 +38,9 @@ let stoppingId = "";
 let concurrencyBusy = false;
 let concurrencyDirty = false;
 let concurrencyRevision = 0;
+let startBusy = false;
+let startRevision = 0;
+let pendingStartId = "";
 function positiveInteger(value) {
   const n = Number(value);
   return String(value).trim() !== "" && Number.isSafeInteger(n) && n > 0;
@@ -51,7 +54,7 @@ function renderStop(job) {
   $("stop").setAttribute("aria-busy", String(!!stopping));
   $("stop").querySelector(".button-spinner").hidden = !stopping;
   $("stopLabel").textContent = stopping ? "正在停止…" : "停止";
-  $("start").disabled = job?.status === "running";
+  $("start").disabled = startBusy || !!pendingStartId || cacheBusy || job?.status === "running";
 }
 async function stopJob() {
   const job = latestJob;
@@ -124,7 +127,8 @@ async function applyConcurrency(event) {
     }
   }
 }
-function renderJobControls(job, syncTarget = true) {
+function renderJobControls(job, syncTarget = true, syncStart = true) {
+  if (syncStart && pendingStartId && job?.id === pendingStartId) pendingStartId = "";
   const changed = latestJob?.id !== job?.id;
   if (changed) {
     stoppingId = "";
@@ -200,6 +204,98 @@ function config() {
       ].map((k) => [k, Number($(k).value)]),
     ),
   };
+}
+let startConfig = null;
+function openStartDialog(event) {
+  event?.preventDefault();
+  if (startBusy || pendingStartId || cacheBusy || latestJob?.status === "running" || $("startDialog").open) return;
+  try {
+    startConfig = config();
+    $("err").textContent = "";
+    $("startError").hidden = true;
+    renderStartDialog();
+    $("startDialog").showModal();
+    $("startCancel").focus();
+  } catch (e) { show(e); }
+}
+function renderStartDialog(activeButton, label) {
+  for (const id of ["startClose", "startCancel", "startDirect", "startClear"]) {
+    const button = $(id);
+    button.disabled = startBusy || (["startDirect", "startClear"].includes(id) && (cacheBusy || !!pendingStartId || latestJob?.status === "running"));
+    button.removeAttribute("aria-busy");
+  }
+  $("startDirect").textContent = "直接运行";
+  $("startClear").textContent = "清除缓存并运行";
+  if (activeButton) {
+    activeButton.textContent = label;
+    activeButton.setAttribute("aria-busy", "true");
+  }
+}
+async function confirmStart(clearCache) {
+  if (startBusy || pendingStartId || cacheBusy || !startConfig || latestJob?.status === "running") return;
+  const snapshot = startConfig;
+  const button = $(clearCache ? "startClear" : "startDirect");
+  startBusy = true;
+  renderStop(latestJob);
+  renderCacheControls();
+  renderStartDialog(button, "正在校验…");
+  $("startError").hidden = true;
+  let started = false;
+  try {
+    await api("/api/plan", snapshot);
+    if (clearCache) {
+      renderStartDialog(button, "正在清除缓存…");
+      await mutateCache({ clear: true }, true);
+    }
+    renderStartDialog(button, "正在启动…");
+    const result = await api("/api/start", snapshot);
+    pendingStartId = result.id;
+    startRevision++;
+    seq = 0;
+    recent = [];
+    lastStatus = "";
+    started = true;
+  } catch (e) {
+    $("startError").textContent = e.message;
+    $("startError").hidden = false;
+  } finally {
+    startBusy = false;
+    renderStartDialog();
+    renderStop(latestJob);
+    renderCacheControls();
+    if (started) $("startDialog").close();
+    else button.focus();
+  }
+}
+function setupStartDialog() {
+  const dialog = $("startDialog");
+  const cancel = () => { if (!startBusy) dialog.close(); };
+  $("startCancel").onclick = $("startClose").onclick = cancel;
+  $("startDirect").onclick = () => confirmStart(false);
+  $("startClear").onclick = () => confirmStart(true);
+  dialog.addEventListener("cancel", event => { event.preventDefault(); cancel(); });
+  const outside = event => {
+    const r = dialog.getBoundingClientRect();
+    return event.clientX < r.left || event.clientX > r.right || event.clientY < r.top || event.clientY > r.bottom;
+  };
+  let backdropDown = false;
+  dialog.addEventListener("pointerdown", event => { backdropDown = event.target === dialog && outside(event); });
+  dialog.addEventListener("click", event => {
+    if (backdropDown && event.target === dialog && outside(event)) cancel();
+    backdropDown = false;
+  });
+  dialog.addEventListener("keydown", event => {
+    if (event.key !== "Tab") return;
+    const buttons = [...dialog.querySelectorAll("button:not(:disabled)")];
+    if (!buttons.length) { event.preventDefault(); return; }
+    if (event.shiftKey && document.activeElement === buttons[0]) { event.preventDefault(); buttons.at(-1).focus(); }
+    if (!event.shiftKey && document.activeElement === buttons.at(-1)) { event.preventDefault(); buttons[0].focus(); }
+  });
+  dialog.addEventListener("close", () => {
+    startConfig = null;
+    if (!$("start").disabled) $("start").focus({ preventScroll: true });
+    else document.querySelector(".view:not([hidden]) h1")?.focus({ preventScroll: true });
+  });
 }
 async function estimate() {
   $("replayConcurrency").placeholder = "自动（" + selected().length + "）";
@@ -851,6 +947,10 @@ async function refreshReplays(job) {
 let cacheReady = false;
 let cacheBusy = false;
 let cacheRevision = 0;
+function renderCacheControls() {
+  const disabled = !cacheReady || cacheBusy || startBusy;
+  $("cap").disabled = $("save").disabled = $("clear").disabled = disabled;
+}
 function renderCache(c) {
   const usage =
     (c.bytes / 1048576).toFixed(1) +
@@ -862,17 +962,28 @@ function renderCache(c) {
   if ($("usage").textContent !== usage) $("usage").textContent = usage;
   if (!cacheReady) {
     $("cap").value = c.cap / 1073741824;
-    $("cap").disabled = $("save").disabled = $("clear").disabled = false;
     cacheReady = true;
+  }
+  renderCacheControls();
+}
+async function mutateCache(data, fromStart = false) {
+  if (cacheBusy || (startBusy && !fromStart)) throw Error("缓存正在更新，请稍后重试");
+  cacheBusy = true;
+  cacheRevision++;
+  renderCacheControls();
+  renderStop(latestJob);
+  try {
+    const summary = await api("/api/cache", data);
+    renderCache(summary);
+  } finally {
+    cacheRevision++;
+    cacheBusy = false;
+    renderCacheControls();
+    renderStop(latestJob);
   }
 }
 async function updateCache(button, label, data) {
-  if (!cacheReady || cacheBusy) return;
-  const save = $("save");
-  const clear = $("clear");
-  cacheBusy = true;
-  cacheRevision++;
-  save.disabled = clear.disabled = true;
+  if (!cacheReady || cacheBusy || startBusy) return;
   const previous = button.textContent;
   button.textContent = label;
   button.setAttribute("aria-busy", "true");
@@ -880,23 +991,20 @@ async function updateCache(button, label, data) {
   error.hidden = true;
   error.textContent = "";
   try {
-    const summary = await api("/api/cache", data);
-    if (button.isConnected) renderCache(summary);
+    await mutateCache(data);
   } catch (e) {
     error.hidden = false;
     error.textContent = e.message;
   } finally {
-    cacheRevision++;
-    cacheBusy = false;
     button.textContent = previous;
     button.removeAttribute("aria-busy");
-    save.disabled = clear.disabled = false;
   }
 }
 async function poll() {
   try {
     const revision = cacheRevision;
     const controlRevision = concurrencyRevision;
+    const startupRevision = startRevision;
     const {
       job: j,
       cache: c,
@@ -921,7 +1029,7 @@ async function poll() {
     }
     updatePreview(j);
     renderManual(j);
-    renderJobControls(j, controlRevision === concurrencyRevision);
+    renderJobControls(j, controlRevision === concurrencyRevision, startupRevision === startRevision);
     if (j) {
       if (currentId !== j.id) {
         currentId = j.id;
@@ -1100,6 +1208,7 @@ function themedSelect(select) {
 
 async function init() {
   setupDeleteDialog();
+  setupStartDialog();
   $("concurrencyForm").onsubmit = applyConcurrency;
   $("liveConcurrency").oninput = () => {
     concurrencyDirty = true;
@@ -1187,19 +1296,7 @@ async function init() {
     }
   };
   $("form").oninput = estimate;
-  $("form").onsubmit = async (e) => {
-    e.preventDefault();
-    try {
-      $("err").textContent = "";
-      await api("/api/start", config());
-      seq = 0;
-      recent = [];
-      lastStatus = "";
-      $("start").disabled = true;
-    } catch (e) {
-      show(e);
-    }
-  };
+  $("form").onsubmit = openStartDialog;
   $("stop").onclick = stopJob;
   $("save").onclick = () =>
     updateCache($("save"), "保存中…", {

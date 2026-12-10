@@ -75,7 +75,7 @@ test("关闭探索时，工作台按默认和自定义并发数加载资源并�
       }
     };
     page.on("response", sample);
-    await page.locator("#start").click();
+    await page.locator("#start").click();await page.locator("#startDirect").click();
     try {
       await page.waitForFunction(n => document.querySelectorAll("#screens img").length === n, expected);
       const eventsBefore = await page.locator('#events tr').count();
