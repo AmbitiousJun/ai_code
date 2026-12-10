@@ -485,14 +485,14 @@ details {
 .concurrency-stepper button { padding: 5px 9px; min-height: 30px; }
 .concurrency-stepper input { width: 70px; min-width: 45px; padding: 5px; text-align: center; font-variant-numeric: tabular-nums; }
 #concurrencyHint, #concurrencyError { flex-basis: 100%; font-size: 11px; }
-#concurrencyError, #deleteError { color: var(--bad); }
+#concurrencyError, #deleteError, #startError { color: var(--bad); }
 .button-spinner, button[aria-busy="true"]::before {
   display: inline-block; width: 0.75em; height: 0.75em; margin-right: 5px;
   border: 2px solid currentColor; border-right-color: transparent;
   border-radius: 50%; vertical-align: -0.1em; animation: cacheSpin 0.75s linear infinite;
 }
-#concurrencyApply[aria-busy="true"]::before, #deleteConfirm[aria-busy="true"]::before { content: ""; }
-#stop[aria-busy="true"], #deleteConfirm[aria-busy="true"], #concurrencyApply[aria-busy="true"] { opacity: 1; cursor: progress; }
+#concurrencyApply[aria-busy="true"]::before, #deleteConfirm[aria-busy="true"]::before, .start-dialog button[aria-busy="true"]::before { content: ""; }
+#stop[aria-busy="true"], #deleteConfirm[aria-busy="true"], #concurrencyApply[aria-busy="true"], .start-dialog button[aria-busy="true"] { opacity: 1; cursor: progress; }
 .progressTrack {
   height: 6px;
   border-radius: 6px;
@@ -894,6 +894,9 @@ dialog::backdrop {
 .delete-dialog p { color: var(--muted); overflow-wrap: anywhere; }
 .delete-dialog .delete-scope { padding: 12px; background: var(--soft); border-radius: 6px; color: var(--secondaryText); }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 22px; }
+.start-dialog h2 { font-size: 18px; margin-right: 20px; }
+.start-dialog p { color: var(--muted); overflow-wrap: anywhere; }
+.start-dialog .dialog-actions { flex-wrap: wrap; }
 button.danger { background: #b42331; color: #fff; }
 :root[data-theme="dark"] button.danger { background: #ad3541; }
 #rerecordChoices {

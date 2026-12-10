@@ -107,7 +107,7 @@ test('受控站点录入、保存路径与报告', {timeout:120000}, async t => 
   await page.locator('#template').fill(`http://127.0.0.1:${site.address().port}/{gameId}`);
   await page.locator('#variables').fill('gameId=demo');
   await page.locator('#explore').check();
-  await page.locator('#start').click();
+  await page.locator('#start').click();await page.locator("#startDirect").click();
   const record=page.getByRole('button',{name:'录入当前画面'}); await record.waitFor({timeout:30000});
   const popupPromise=page.waitForEvent('popup'); await record.click(); const popup=await popupPromise;
   await popup.locator('#game').waitFor();

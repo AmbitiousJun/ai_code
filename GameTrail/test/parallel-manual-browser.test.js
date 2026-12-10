@@ -47,7 +47,7 @@ test('双实例录入：独立窗口、真实动作、补位与重放屏障', { 
   await page.locator('#primaryVariable').fill('gameId');
   await page.locator('#replayConcurrency').fill('4');
   await page.locator('#explore').check();
-  await page.locator('#start').click();
+  await page.locator('#start').click();await page.locator("#startDirect").click();
   const initial = await until(j => j?.manuals?.length === 2 && j.manuals.every(m => m.allowed.includes('record')), '两个录入组');
   assert.equal(initial.activeInstances, 2);
   assert.equal(new Set(initial.manuals.map(m => m.token)).size, 2);
