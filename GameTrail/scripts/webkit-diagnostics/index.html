@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light dark">
+    <title>WebKit 能力诊断 · GameTrail</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="./style.css">
+    <script defer src="./probe.js"></script>
+    <script defer src="./report.js"></script>
+    <script defer src="./app.js"></script>
+  </head>
+  <body>
+    <main>
+      <header class="page-heading">
+        <div class="wordmark">GameTrail</div>
+        <h1>WebKit 能力诊断</h1>
+        <p>在当前浏览器采集 WebGL、ASTC 和媒体能力，导出 JSON 作为对比基准。</p>
+      </header>
+
+      <section class="panel" aria-labelledby="capture-heading">
+        <div class="section-heading">
+          <h2 id="capture-heading">当前浏览器</h2>
+          <p id="capture-status" role="status">正在采集能力…</p>
+        </div>
+        <div class="graphics">
+          <article class="graphics-card" id="webgl1">
+            <h3>WebGL 1</h3>
+            <div class="astc-result" data-field="result">正在检测 ASTC…</div>
+            <p data-field="detail"></p>
+          </article>
+          <article class="graphics-card" id="webgl2">
+            <h3>WebGL 2</h3>
+            <div class="astc-result" data-field="result">正在检测 ASTC…</div>
+            <p data-field="detail"></p>
+          </article>
+        </div>
+        <div class="capture-actions">
+          <label class="field" for="baseline-label">
+            基准标签
+            <select id="baseline-label">
+              <option value="safari-macos">Safari · macOS</option>
+              <option value="safari-ios">Safari · iPhone</option>
+              <option value="safari-ipados">Safari · iPad</option>
+              <option value="browser-manual">手动采集 · 其他浏览器</option>
+            </select>
+          </label>
+          <div class="action-buttons">
+            <button id="capture-again" type="button" disabled>重新采集</button>
+            <a class="primary" id="download-report" hidden>下载 JSON</a>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel" aria-labelledby="compare-heading">
+        <div class="section-heading">
+          <h2 id="compare-heading">比较报告</h2>
+          <p>选择两份 JSON，在此浏览器中比较差异。</p>
+        </div>
+        <div class="file-fields">
+          <label class="field" for="baseline-file">
+            基准报告
+            <input id="baseline-file" type="file" accept=".json,application/json">
+          </label>
+          <label class="field" for="candidate-file">
+            对照报告
+            <input id="candidate-file" type="file" accept=".json,application/json">
+          </label>
+        </div>
+        <div class="compare-actions">
+          <button id="compare-reports" type="button" disabled>比较能力</button>
+          <p id="compare-status" role="status"></p>
+        </div>
+        <pre id="report-diff" tabindex="0" aria-label="报告差异" hidden></pre>
+      </section>
+    </main>
+  </body>
+</html>

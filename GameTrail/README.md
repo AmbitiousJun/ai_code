@@ -4,7 +4,7 @@
 
 Windows x64 便携版为 dist/GameTrail-0.7.11.exe（0.7.11）。双击后自动启动本地服务并进入 Wails v3.1.0 原生桌面窗口；主窗口使用一体化标题栏，支持拖动空白区、双击最大化或还原，以及最小化、关闭和边缘缩放。Go 主程序将内嵌的 Playwright 专用 Node 驱动与浏览器解压到本次启动专用的临时目录，正常退出时清理。设置、缓存、报告和已保存的重放任务继续使用原数据目录。发行时只需复制这个 EXE。关闭主窗口（右上角 X 或 Alt+F4）即退出整个程序，即使录制或报告子窗口仍打开；退出时取消任务、保留已保存的重放断点、回收浏览器和驱动并清理本次临时运行目录。单独关闭子窗口不退出主程序。
 
-历史版本 GameTrail-0.6.9-macOS-arm64.zip 使用 Node/Swift 浏览器工作台包。新版 macOS 构建脚本生成 Wails 桌面 App；本机仅验证了 macOS arm64/amd64 可交叉编译，尚未在 macOS 实机打包验收。历史包解压并双击 GameTrail.app 后，在默认浏览器打开工作台。发行包自带 Node、Chromium、WebKit 和 Apple Vision 文字识别组件。历史浏览器工作台包使用右上角“退出程序”关闭服务；运行中先点“停止”。关闭工作台标签页后，可再次打开应用。
+历史版本 GameTrail-0.6.9-macOS-arm64.zip 使用 Node/Swift 浏览器工作台包。0.7.12 macOS arm64 构建脚本生成 Wails 桌面 App，已在本机打包并通过解压后的严格签名校验，尚未完成 GUI 实机验收。历史包解压并双击 GameTrail.app 后，在默认浏览器打开工作台。发行包自带 Node、Chromium、WebKit 和 Apple Vision 文字识别组件。历史浏览器工作台包使用右上角“退出程序”关闭服务；运行中先点“停止”。关闭工作台标签页后，可再次打开应用。
 
 1. 默认入口为虚构模板 `https://game.example.invalid/play/{gameId}?lang={lang}`，启动前请换成实际入口。变量按行填写，例如 `gameId=demo-a,demo-b,demo-c` 和 `lang=en-US,fr-FR`。组合按配置框的行顺序由外到内展开，每行按填写顺序取值，替换 URL 时编码。设置主隔离变量后，并发回放优先分配不同主变量值的环境，可跨第一行变量的原批次；例如按 gameId 隔离时，会优先同时运行不同游戏，其次优先活动数较少的机型，同等条件按环境原索引安排，再补同游戏的其他语言或机型。主变量留空时回放保留原批次顺序：多变量按第一行当前值跑完后再进入下一个值，只有一个变量时各值仍可并发。单任务的模板组合数和运行数均无固定上限。选择两个设备、按 gameId 隔离并开启探索时，共执行 3 次发现和 12 次回放。
 2. 勾选设备。内置 Windows Chrome、macOS Safari、iPhone 和 Android 的横竖屏预设。Safari 和 iPhone 预设在两种主机上均使用 WebKit。Android 竖屏与 iPhone 竖屏共用 390×664 CSS 像素视口、390×844 屏幕和 3 倍像素比。自定义配置在“自定义机型与探索参数”里填写，离开输入框后即可勾选。例如：
@@ -23,6 +23,20 @@ Windows 共享 WebKit 默认按最多 8 个驱动/路径会话分批复用；同
 网络诊断分别记录请求、响应头及正文完成/失败，以 attemptId、requestId 关联；响应头 HTTP 200 不代表正文已完成，GET 静默也不代表登录或游戏业务已就绪。页面脚本告警补充限长脱敏堆栈，原资源清单、缓存与重放等待语义保持不变。
 
 Windows WebKit 批量重放在首个路径动作发出前，若请求明确发生 `CURL_SEND_ERROR` 或 `CURL_SEND_FAIL_REWIND`，会关闭当前上下文并从入口重建；包括页面自身的登录 POST 失败，不直接重发失败请求。该恢复与现有浏览器恢复共用重建预算；手动批量回放每路径最多两次，耗尽后跳过路径，自动回放沿用每驱动会话预算。其他并发上下文继续运行。GET 静默后等待首步目标期间仍受保护，检查点不会结束保护；首个点击、绑定或源码函数调用发出前关闭保护。入口重载可能重新执行页面自身请求。这是启动失败恢复，未修改 WebKit 原生网络实现。
+
+## WebKit 环境能力诊断
+
+独立源码工具采集屏幕、输入、CSS、浏览器 API、音视频能力声明、WebP/AVIF 图片解码实测及 WebGL 1/2 的扩展、压缩纹理格式、ASTC 支持和渲染结果，并比较两个报告；不进入正式发行包，不修改游戏或干预 URL。ASTC 实测使用一个 4×4 LDR 压缩纹理进行绘制及像素读取，只证明该样本的表现，不代表所有 ASTC 纹理或游戏都正常。先按“从源码运行”安装依赖与浏览器：
+
+```sh
+npm run webkit:diagnose -- capture --device all
+npm run webkit:diagnose -- serve --host 127.0.0.1 --port 8765
+npm run webkit:diagnose -- diff .runtime/webkit-diagnostics/darwin-mac.json .runtime/webkit-diagnostics/win32-mac.json
+```
+
+capture 的 `--device` 可选 `mac`、`ios`、`ios-wide`、`all`，默认全部；`--out DIR` 指定输出目录，默认为 `.runtime/webkit-diagnostics`，文件名如 `darwin-mac.json`、`win32-ios.json`。比较方向为基准到候选，仅比较能力，报告环境信息供核对，不推测原因。`serve` 默认监听本机，在浏览器打开 `http://127.0.0.1:8765`；需要真实 Safari/iPhone 时，将 `--host` 改为电脑的局域网 IP，手机连接同一网络后访问 `http://电脑局域网IP:8765`，在页面下载报告，也可导入 JSON 比较，报告不会上传。Mac 上也可用 Safari 直接打开 `scripts/webkit-diagnostics/index.html` 离线采集和导出；`file://` 模式已通过 Playwright 测试。局域网 HTTP 页面通常不是安全上下文，部分浏览器能力可能与 HTTPS 或本机回环地址不同，比较时应结合环境信息判断。
+
+0.7.12 的 Windows 包未构建；既有 Windows 发行包及历史版本记录保持原状。
 
 ## 手动录入特殊路径
 
@@ -105,6 +119,7 @@ source=network 表示浏览器观察到网络响应，cache 表示本机命中�
 | native/GameTrail.ico、GameTrail.icns、winres.json、vision.swift | 两平台图标、Windows PE 图标/版本/高 DPI 资源模板与 Apple Vision OCR |
 | native/windows-webkit/ | WebKit 音频助手、LibreSSL SNI 补丁和许可证；安装及打包核对原 DLL 哈希 |
 | scripts/host-go.cjs、package-win.ps1、package-mac.sh、install-browsers.js | 本机平台 Go 启动/测试、单 EXE/App 打包和锁定浏览器安装 |
+| scripts/webkit-diagnostics/ | 独立 WebKit 能力采集、报告比较及可选浏览器页面，不进入发行包 |
 | scripts/perf-cache.cjs | 使用独立临时数据和本机站点测量冷暖缓存、串行及并发加载 |
 | test/reference/ | 旧 SQLite/配置、DFS/源码/录入/图像算法及启动器快照，仅作回归参照，不进入发行包；旧 Node HTTP 服务已删除 |
 | test/、internal/*/*_test.go | Go API/状态机/真实浏览器、旧格式 SQLite、原算法对照、UI 并发、取消及性能验证 |
