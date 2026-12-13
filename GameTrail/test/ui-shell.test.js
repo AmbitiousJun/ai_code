@@ -130,3 +130,36 @@ test('受控站点录入、保存路径与报告', {timeout:120000}, async t => 
   await page.locator('nav button[data-view="reports"]').click();
   assert.ok(await page.locator('#history').innerText());
 });
+
+test("WebKit 鼠标切换主题并在刷新后保留", { timeout: 60000 }, async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gt-theme-"));
+  const child = spawnHost({ env: { ...process.env, GAMETRAIL_DATA: dir, PORT: "0" } });
+  t.after(async () => { await stopHost(child); fs.rmSync(dir, { recursive: true, force: true }); });
+  const base = await hostReady(child);
+  const browser = await require("playwright").webkit.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ colorScheme: "dark" });
+  await page.addInitScript(() => {
+    // Model WKWebView hosts where clicking an option moves focus to the body.
+    document.addEventListener("mousedown", event => {
+      if (!event.defaultPrevented && event.target.closest("#theme-menu button"))
+        document.activeElement.blur();
+    });
+    Storage.prototype.setItem = () => { throw new DOMException("Storage unavailable"); };
+  });
+  await page.goto(base);
+  await page.locator('nav button[data-view="settings"]').click();
+  for (const [label, value] of [["深色", "dark"], ["浅色", "light"], ["适应系统", "system"]]) {
+    await page.locator("#theme-trigger").click();
+    const [saved] = await Promise.all([
+      page.waitForResponse(r => r.url().endsWith("/api/theme"), { timeout: 4000 }),
+      page.getByRole("option", { name: label }).click(),
+    ]);
+    assert.equal(await page.locator("#theme").inputValue(), value);
+    assert.ok(saved.ok());
+    assert.equal(await page.locator("html").getAttribute("data-theme"), value === "light" ? "light" : "dark");
+  }
+  await page.reload();
+  await page.locator("#theme-trigger").waitFor({ state: "attached" });
+  assert.equal(await page.locator("#theme").inputValue(), "system");
+});

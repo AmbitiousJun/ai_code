@@ -34,3 +34,9 @@
 
 - 功能最终完成后，根据当前系统环境发个版，然后覆盖掉 dist 目录下的现有包
 
+
+## Wails v3 桌面调试
+
+- macOS 和 Windows 均使用 Node.js 24，在 GameTrail 目录运行 `npm run dev:mcp`，另开终端运行 `npm run check:mcp` 验证主窗口。首次信任项目后新建 Codex 会话加载 `.codex/config.toml`。
+- 仅连接 `http://127.0.0.1:19307/mcp`，使用隔离目录 `.runtime/mcp`。端口冲突时先检查已有实例，禁止对外监听或在普通启动、发行包中加入 `mcp` 标签。
+- 先用 `windows_list` 确认窗口，主窗口名为 `main`。用 `js_eval`、`mouse_click` 核对界面与保存结果，原生拖动还需实际鼠标验证。完成后关闭调试窗口。

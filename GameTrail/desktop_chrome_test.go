@@ -3,6 +3,7 @@ package main
 import (
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"testing"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -60,7 +61,12 @@ func TestDesktopWindowDispatchAndMaximizedResize(t *testing.T) {
 	if call("action=state") != 200 {
 		t.Fatal("state unavailable")
 	}
-	// Custom chrome is deliberately Windows-only.
+	if runtime.GOOS == "darwin" {
+		if call("action=drag") != 204 || len(window.messages) != 1 || window.messages[0] != "wails:drag" || call("action=close") != 400 {
+			t.Fatalf("incorrect macOS dispatch: %+v", window)
+		}
+		return
+	}
 	if call("action=drag") == 400 {
 		t.Skip("native title bar platform")
 	}

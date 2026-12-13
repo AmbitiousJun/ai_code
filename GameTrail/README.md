@@ -4,7 +4,7 @@
 
 Windows x64 便携版为 dist/GameTrail-0.7.11.exe（0.7.11）。双击后自动启动本地服务并进入 Wails v3.1.0 原生桌面窗口；主窗口使用一体化标题栏，支持拖动空白区、双击最大化或还原，以及最小化、关闭和边缘缩放。Go 主程序将内嵌的 Playwright 专用 Node 驱动与浏览器解压到本次启动专用的临时目录，正常退出时清理。设置、缓存、报告和已保存的重放任务继续使用原数据目录。发行时只需复制这个 EXE。关闭主窗口（右上角 X 或 Alt+F4）即退出整个程序，即使录制或报告子窗口仍打开；退出时取消任务、保留已保存的重放断点、回收浏览器和驱动并清理本次临时运行目录。单独关闭子窗口不退出主程序。
 
-macOS arm64 打开 `dist/GameTrail-0.7.14-macOS-arm64.dmg`，将 `GameTrail.app` 拖入 Applications 后启动。主窗口顶栏与工作台融为一体，保留原生红绿灯。应用内置 Node、Chromium、WebKit 和 Apple Vision OCR。
+macOS arm64 打开 `dist/GameTrail-0.7.15-macOS-arm64.dmg`，将 `GameTrail.app` 拖入 Applications 后启动。主窗口顶栏与工作台融为一体，保留原生红绿灯。按住顶栏空白处拖动窗口。在设置中点击主题选项即可切换并保存。应用内置 Node、Chromium、WebKit 和 Apple Vision OCR。
 
 **跨机器重放**　在“重放任务”中点击“导出 .gt”，将文件复制到另一台机器，在同一页面选择“导入 .gt”。导入会新建任务并载入工作台配置，不会自动执行。点“继续重放”接续各环境断点，已完成的任务可点“全量重跑”。“载入配置”可随时查看原机的模板、变量、设备、并发及等待和匹配参数。文件包含入口、变量、录制路径和检查点截图样本（明文，最大 128 MiB），请仅与可信来源交换。缓存和报告留在原机。
 
@@ -120,7 +120,7 @@ source=network 表示浏览器观察到网络响应，cache 表示本机命中�
 | ui/ | 原生 HTML/CSS/JavaScript 工作台与录制窗口；shell.js 管理独立视图和配置区，desktop.js 连接桌面窗口/外链/下载桥接 |
 | native/GameTrail.ico、GameTrail.icns、winres.json、vision.swift | 两平台图标、Windows PE 图标/版本/高 DPI 资源模板与 Apple Vision OCR |
 | native/windows-webkit/ | WebKit 音频助手、LibreSSL SNI 补丁和许可证；安装及打包核对原 DLL 哈希 |
-| scripts/host-go.cjs、package-win.ps1、package-mac.sh、install-browsers.js | 本机平台 Go 启动/测试、单 EXE/DMG 打包和锁定浏览器安装 |
+| scripts/host-go.cjs、check-mcp.mjs、package-win.ps1、package-mac.sh、install-browsers.js | 本机平台 Go 启动/测试、Wails MCP 调试与检查、单 EXE/DMG 打包和锁定浏览器安装 |
 | scripts/webkit-diagnostics/ | 独立 WebKit 能力采集、报告比较及可选浏览器页面，不进入发行包 |
 | scripts/perf-cache.cjs | 使用独立临时数据和本机站点测量冷暖缓存、串行及并发加载 |
 | test/reference/ | 旧 SQLite/配置、DFS/源码/录入/图像算法及启动器快照，仅作回归参照，不进入发行包；旧 Node HTTP 服务已删除 |
@@ -137,6 +137,8 @@ npm ci
 npm run browsers
 npm start
 ```
+
+macOS 和 Windows 调试桌面窗口时运行 `npm run dev:mcp`，另开终端运行 `npm run check:mcp`。Wails 内置 MCP 仅在调试构建启用，使用独立的 `.runtime/mcp` 数据目录。项目级 `.codex/config.toml` 配置本机连接。
 
 macOS 源码运行时可用 `swiftc -O native/vision.swift -o native/vision` 启用系统 OCR。Windows 在没有 Tesseract 时仍可运行 DOM 和 Cocos 识别。macOS 13 的浏览器和 Windows Chromium 固定使用 Playwright 1.48.2。Windows WebKit 由独立锁定的 webkit-win（playwright-core 1.65.0）启动，内嵌 WebKit 27.2（revision 2388）。升级时同步更新 lockfile，复核 TLS 补丁与浏览器 ABI，并运行两种引擎的回归测试。Windows x64 在安装项目依赖、执行 npm run browsers 后用 npm run package:win 打包。构建需要 Go 1.27.4 和 Node 24+ x64；默认生成 .runtime/staging 中的候选包，验证后执行 powershell -File scripts/package-win.ps1 -Promote 覆盖 dist 包。可以用 go run -tags purego . --service 启动仅 HTTP 的测试服务。构建使用 purego，不需要 C/C++ 编译器，可通过 GAMETRAIL_NODE 指定内嵌 Node。
 

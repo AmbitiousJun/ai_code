@@ -1203,8 +1203,10 @@ function themedSelect(select) {
     menu.hidden = true;
     trigger.setAttribute("aria-expanded", "false");
   }
+  let anchor;
   function position() {
     const rect = trigger.getBoundingClientRect();
+    anchor = rect;
     menu.style.width =
       Math.min(Math.max(rect.width, 180), innerWidth - 16) + "px";
     const below = innerHeight - rect.bottom - 8;
@@ -1242,6 +1244,11 @@ function themedSelect(select) {
     item.tabIndex = -1;
     item.setAttribute("role", "option");
     item.textContent = option.text;
+    // WKWebView can blur the focused option without focusing the clicked
+    // button. Keep focus inside the menu until click commits the selection.
+    item.onmousedown = event => {
+      if (event.button === 0) event.preventDefault();
+    };
     item.onclick = () => {
       select.value = option.value;
       select.dispatchEvent(new Event("input", { bubbles: true }));
@@ -1259,7 +1266,10 @@ function themedSelect(select) {
   document.addEventListener(
     "scroll",
     (event) => {
-      if (!menu.contains(event.target)) close();
+      // A scroll queued before open() may arrive after the menu is visible.
+      if (menu.hidden || menu.contains(event.target)) return;
+      const rect = trigger.getBoundingClientRect();
+      if (rect.top !== anchor.top || rect.left !== anchor.left) close();
     },
     true,
   );
@@ -1321,7 +1331,11 @@ async function init() {
   $("theme").onchange = async () => {
     const theme = $("theme").value;
     applyTheme(theme);
-    localStorage.setItem("gametrail-theme", theme);
+    try {
+      localStorage.setItem("gametrail-theme", theme);
+    } catch {
+      // Cross-window notifications are optional. Still persist via the API.
+    }
     try {
       await api("/api/theme", { theme });
     } catch (error) {
