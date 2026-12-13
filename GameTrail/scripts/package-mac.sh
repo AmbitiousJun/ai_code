@@ -8,7 +8,8 @@ export PLAYWRIGHT_BROWSERS_PATH=0
 "$node_bin" node_modules/playwright/cli.js install chromium webkit
 build_dir=$(mktemp -d)
 trap 'rm -rf "$build_dir"' EXIT
-app="$build_dir/GameTrail.app"
+volume="$build_dir/volume"
+app="$volume/GameTrail.app"
 resources="$app/Contents/Resources"
 mkdir -p "$app/Contents/MacOS" "$resources/native" dist
 cp "$node_bin" "$resources/node"
@@ -32,4 +33,9 @@ cat > "$app/Contents/Info.plist" <<PLIST
 PLIST
 codesign --force --sign - --timestamp=none "$app"
 codesign --verify --deep --strict "$app"
-ditto -c -k --keepParent "$app" "dist/GameTrail-$version-macOS-$(uname -m).zip"
+ln -s /Applications "$volume/Applications"
+image="GameTrail-$version-macOS-$(uname -m).dmg"
+hdiutil create -volname GameTrail -srcfolder "$volume" -fs HFS+ -format UDZO "$build_dir/$image"
+hdiutil verify "$build_dir/$image"
+mv -f "$build_dir/$image" "dist/$image"
+echo "Created dist/$image"

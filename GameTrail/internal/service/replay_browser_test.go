@@ -104,6 +104,33 @@ func TestReplayProductionBrowserPrimitives(t *testing.T) {
 					step = M{"name": "pixel", "pixels": template}
 				}
 				path := M{"steps": []any{step}, "frames": []any{site.URL + "/leaf"}}
+				if mode == "20" || mode == "32-mask" {
+					// Transfer from a separate data directory. A checkpoint must
+					// match without injecting an extra touch before the click.
+					checkpoint := clone(step)
+					checkpoint["checkpoint"] = true
+					path["steps"] = []any{checkpoint, step}
+					source := testService(t)
+					cfg["template"], cfg["variables"], cfg["selected"], cfg["custom"] = site.URL, M{}, []any{"fixture"}, []any{row["device"]}
+					id, err := source.createTask(cfg, map[string][]any{"1": {path}}, 1, site.URL)
+					if err != nil {
+						t.Fatal(err)
+					}
+					file, err := source.exportReplay(id)
+					if err != nil {
+						t.Fatal(err)
+					}
+					code, v := call(t, s, "POST", "/api/replays/import", string(file))
+					if code != 200 {
+						t.Fatal(v)
+					}
+					imported, err := s.loadTask(str(obj(v)["id"]))
+					if err != nil {
+						t.Fatal(err)
+					}
+					path = obj(imported.Groups["1"][0])
+					cfg = imported.Config
+				}
 				ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 				defer cancel()
 				done := make(chan error, 1)

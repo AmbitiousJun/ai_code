@@ -15,6 +15,7 @@ import (
 type replayTask struct {
 	ID, Name         string
 	Config           M
+	RawConfig        json.RawMessage
 	VariableOrder    []any
 	Groups           map[string][]any
 	Total, Row, Path int
@@ -41,16 +42,22 @@ func groupPairs(groups map[string][]any) []any {
 	return p
 }
 func (s *Service) loadTask(id string) (*replayTask, error) {
+	tx, err := s.replays.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
 	t := &replayTask{ID: id, Groups: map[string][]any{}, Progress: map[int]int{}}
 	var cfg, groups string
-	e := s.replays.QueryRow("SELECT name,config,groups,total,rowIndex,pathIndex FROM tasks WHERE id=?", id).Scan(&t.Name, &cfg, &groups, &t.Total, &t.Row, &t.Path)
+	e := tx.QueryRow("SELECT name,config,groups,total,rowIndex,pathIndex FROM tasks WHERE id=?", id).Scan(&t.Name, &cfg, &groups, &t.Total, &t.Row, &t.Path)
 	if e != nil {
 		return nil, errors.New("重放任务不存在")
 	}
 	if e = json.Unmarshal([]byte(cfg), &t.Config); e != nil {
 		return nil, e
 	}
-	t.VariableOrder = storedVariableOrder([]byte(cfg))
+	t.RawConfig = json.RawMessage(cfg)
+	t.VariableOrder = storedVariableOrder(t.RawConfig)
 	var pairs [][]json.RawMessage
 	if e = json.Unmarshal([]byte(groups), &pairs); e != nil {
 		return nil, e
@@ -69,7 +76,7 @@ func (s *Service) loadTask(id string) (*replayTask, error) {
 		}
 		t.Groups[k] = v
 	}
-	rows, e := s.replays.Query("SELECT env,nextPath FROM replay_progress WHERE task=?", id)
+	rows, e := tx.Query("SELECT env,nextPath FROM replay_progress WHERE task=?", id)
 	if e != nil {
 		return nil, e
 	}

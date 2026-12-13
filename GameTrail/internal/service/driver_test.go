@@ -258,7 +258,8 @@ func TestDriverPreviewFairnessDuringRPCBurst(t *testing.T) {
 func TestDriverCompletedResultWithLatePreview(t *testing.T) {
 	s := testService(t)
 	s.DriverPath = filepath.Join(t.TempDir(), "driver.js")
-	script := `const input=require('node:readline').createInterface({input:process.stdin});input.once('line',()=>{input.close();process.stdin.destroy();require('node:fs').closeSync(0);console.log(JSON.stringify({type:'result',result:{complete:true}}));setTimeout(()=>console.log(JSON.stringify({type:'event',event:{kind:'finished'}})),20);setTimeout(()=>process.exit(0),250)});`
+	// Let libuv close stdin. A second closeSync(0) aborts Node 24 on macOS.
+	script := `const input=require('node:readline').createInterface({input:process.stdin});input.once('line',()=>{input.close();process.stdin.destroy();console.log(JSON.stringify({type:'result',result:{complete:true}}));setTimeout(()=>console.log(JSON.stringify({type:'event',event:{kind:'finished'}})),20);setTimeout(()=>process.exit(0),250)});`
 	if err := os.WriteFile(s.DriverPath, []byte(script), 0600); err != nil {
 		t.Fatal(err)
 	}

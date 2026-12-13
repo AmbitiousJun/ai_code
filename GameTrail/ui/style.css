@@ -716,8 +716,31 @@ td:nth-child(2) {
   flex: 1 1 280px;
   overflow-wrap: anywhere;
 }
+#importReplay {
+  float: right;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  margin-top: 12px;
+}
+#importStatus {
+  font-size: 13px;
+  background: var(--soft);
+  color: var(--text);
+  padding: 10px 14px;
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+}
 .replayRow {
   flex-wrap: wrap;
+}
+.replayRow > span {
+  flex-basis: 200px;
+  font-weight: 600;
+}
+.replayRow small {
+  display: block;
+  margin-top: 4px;
 }
 .historyRow input {
   width: auto;
@@ -1109,3 +1132,22 @@ button:not(.secondary):not([data-view]):not([data-window-action]):hover {
 }
 
 .manual-card + .manual-card { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--edge); }
+
+/* Keep AppKit's traffic lights above the sidebar, clear of the brand. */
+:root[data-platform="darwin"] .app-titlebar {
+  padding-left: 108px;
+  gap: 14px;
+  -webkit-user-select: none;
+}
+:root[data-platform="darwin"] .brand small:not(:empty) {
+  padding: 1px 7px;
+  border-radius: 10px;
+  background: var(--soft);
+  font-variant-numeric: tabular-nums;
+}
+:root[data-platform="darwin"] .titlebar-space::before {
+  content: "";
+  height: 14px;
+  margin-right: 14px;
+  border-left: 1px solid var(--controlEdge);
+}

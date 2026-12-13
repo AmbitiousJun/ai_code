@@ -157,6 +157,10 @@ func (s *Service) serve(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, M{"error": "需要 JSON"}, 415)
 			return
 		}
+		if r.URL.Path == "/api/replays/import" {
+			s.importReplay(w, r)
+			return
+		}
 		b, e := io.ReadAll(io.LimitReader(r.Body, 200001))
 		if e != nil || len(b) > 200000 {
 			writeJSON(w, M{"error": "配置过大"}, 400)
@@ -467,6 +471,19 @@ func (s *Service) route(w http.ResponseWriter, r *http.Request, d M) (any, error
 			return bad(e)
 		}
 		return ok(v)
+	case "/api/replays/export":
+		if r.Method != http.MethodGet {
+			return bad(errors.New("需要 GET"))
+		}
+		data, err := s.exportReplay(q.Get("id"))
+		if err != nil {
+			return bad(err)
+		}
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Content-Disposition", "attachment; filename=GameTrail.gt")
+		w.Write(data)
+		return nil, nil, 0
 	case "/api/replays/config":
 		t, e := s.loadTask(q.Get("id"))
 		if e != nil {
@@ -477,7 +494,10 @@ func (s *Service) route(w http.ResponseWriter, r *http.Request, d M) (any, error
 		if primary == nil && strings.Contains(str(cfg["template"]), "{gameId}") {
 			primary = "gameId"
 		}
-		return ok(M{"template": cfg["template"], "variables": cfg["variables"], "variableOrder": cfg["variableOrder"], "primaryVariable": primary, "manual": cfg["explore"] == true && cfg["exploreMode"] == "manual"})
+		settings := merge(cfg)
+		settings["primaryVariable"] = primary
+		settings["manual"] = cfg["explore"] == true && cfg["exploreMode"] == "manual"
+		return ok(settings)
 	case "/api/record-state":
 		s.mu.Lock()
 		defer s.mu.Unlock()

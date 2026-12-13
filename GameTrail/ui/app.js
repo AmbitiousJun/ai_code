@@ -776,6 +776,82 @@ function renderManual(job) {
     if (!live.has(key)) { card.el.remove(); manualCards.delete(key); }
   }
 }
+let concurrencyEdited = false;
+function applyReplaySettings(s) {
+  concurrencyEdited = false;
+  for (const k of [
+    "template",
+    "waitSeconds",
+    "quietSeconds",
+    "pixelTimeout",
+    "pixelSimilarity",
+    "actions",
+  ])
+    $(k).value = s[k] ?? (k === "quietSeconds" ? 1 : "");
+  $("variables").value = [
+    ...new Set([...(s.variableOrder ?? []), ...Object.keys(s.variables)]),
+  ]
+    .filter((k) => Object.hasOwn(s.variables, k))
+    .map((k) => k + "=" + s.variables[k].join(","))
+    .join("\n");
+  $("primaryVariable").value =
+    s.primaryVariable ?? (s.template.includes("{gameId}") ? "gameId" : "");
+  $("custom").value = JSON.stringify(s.custom, null, 2);
+  $("explore").checked = s.explore;
+  $("exploreMode").value = s.exploreMode || "manual";
+  $("replayConcurrency").value = s.replayConcurrency ?? "";
+  $("exploreMode").dispatchEvent(new Event("change"));
+  devices(s.selected);
+}
+
+async function importReplay(file) {
+  if (file && (!/\.gt$/i.test(file.name) || file.size > 128 * 1024 * 1024))
+    throw Error("请选择 128 MiB 以内的 .gt 文件");
+  const button = $("importReplay");
+  button.disabled = true;
+  $("importStatus").hidden = true;
+  try {
+    const response = await fetch(file ? "/api/replays/import" : "/api/desktop/import-replay", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: file,
+    });
+    if (response.status === 204) return;
+    if (!response.ok && !response.headers.get("Content-Type")?.includes("application/json"))
+      throw Error(await response.text());
+    const result = await response.json();
+    if (!response.ok) throw Error(result.error);
+    applyReplaySettings(result.settings);
+    await estimate();
+    await refreshReplays(latestJob);
+    $("importStatus").textContent = "已导入「" + result.name + "」，运行配置已载入工作台。";
+    $("importStatus").hidden = false;
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function exportReplay(task) {
+  const response = await fetch("/api/replays/export?id=" + encodeURIComponent(task.id));
+  if (!response.ok) throw Error((await response.json()).error);
+  const blob = await response.blob();
+  const name = Array.from(task.name.replace(/[\\/:*?"<>|]/g, "_")).slice(0, 60).join("") + ".gt";
+  if (window.GameTrailDesktop) {
+    const save = await fetch("/api/desktop/save?name=" + encodeURIComponent(name), {
+      method: "POST", body: blob,
+    });
+    if (!save.ok) throw Error(await save.text());
+    return;
+  }
+  const link = create("a");
+  link.href = URL.createObjectURL(blob);
+  link.download = name;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+}
+
+function replaySettings(saved) {
+  return { ...saved, replayConcurrency: concurrencyEdited ? replayConcurrency() : saved.replayConcurrency };
+}
+
 let replayViewKey = "";
 async function editRerun(task) {
   const saved = await api(
@@ -848,6 +924,7 @@ async function editRerun(task) {
     }
     $("rerunStart").disabled = true;
     try {
+      const settings = replaySettings(saved);
       await api("/api/replays/start", {
         id: task.id,
         mode: "all",
@@ -855,8 +932,10 @@ async function editRerun(task) {
         rerecord: [...choices.querySelectorAll(":checked")].map(
           (box) => box.value,
         ),
-        replayConcurrency: replayConcurrency(),
+        replayConcurrency: settings.replayConcurrency,
       });
+      applyReplaySettings({ ...settings, variables });
+      void estimate();
       replayViewKey = "";
       window.gameTrailShowView("workspace");
       dialog.close();
@@ -908,7 +987,9 @@ async function refreshReplays(job) {
           " 的路径 " +
           (task.pathIndex + 1) +
           " 开始";
-    row.append(box, create("span", task.name + " · " + progress));
+    const summary = create("span", task.name);
+    summary.append(create("small", progress));
+    row.append(box, summary);
     function button(label, disabled, action) {
       const el = create("button", label);
       el.className = "secondary";
@@ -925,16 +1006,26 @@ async function refreshReplays(job) {
         running || (mode === "continue" && task.rowIndex === task.total),
         async () => {
           if (mode === "all") return editRerun(task);
+          const settings = replaySettings(await api("/api/replays/config?id=" + encodeURIComponent(task.id)));
           await api("/api/replays/start", {
             id: task.id,
             mode,
-            replayConcurrency: replayConcurrency(),
+            replayConcurrency: settings.replayConcurrency,
           });
+          applyReplaySettings(settings);
+          void estimate();
           replayViewKey = "";
           window.gameTrailShowView("workspace");
         },
       );
     }
+    button("载入配置", running, async () => {
+      applyReplaySettings(await api("/api/replays/config?id=" + encodeURIComponent(task.id)));
+      if ($("workspaceView").classList.contains("config-collapsed")) $("toggleConfig").click();
+      window.gameTrailShowView("workspace");
+      await estimate();
+    });
+    button("导出 .gt", box.disabled, () => exportReplay(task));
     button("重命名", false, async () => {
       const name = prompt("重放任务名称", task.name);
       if (name !== null)
@@ -1262,31 +1353,18 @@ async function init() {
       });
   };
   presets = data.presets;
-  const s = data.settings;
-  for (const k of [
-    "template",
-    "waitSeconds",
-    "quietSeconds",
-    "pixelTimeout",
-    "pixelSimilarity",
-    "actions",
-  ])
-    $(k).value = s[k] ?? (k === "quietSeconds" ? 1 : "");
-  $("variables").value = [
-    ...new Set([...(s.variableOrder ?? []), ...Object.keys(s.variables)]),
-  ]
-    .filter((k) => Object.hasOwn(s.variables, k))
-    .map((k) => k + "=" + s.variables[k].join(","))
-    .join("\n");
-  $("primaryVariable").value =
-    s.primaryVariable ?? (s.template.includes("{gameId}") ? "gameId" : "");
-  $("custom").value = JSON.stringify(s.custom, null, 2);
-  $("explore").checked = s.explore;
-  $("exploreMode").value = s.exploreMode || "manual";
-  $("replayConcurrency").value = s.replayConcurrency ?? "";
+  applyReplaySettings(data.settings);
   for (const select of document.querySelectorAll("select"))
     themedSelect(select);
-  devices(s.selected);
+  $("importReplay").onclick = () => {
+    if (window.GameTrailDesktop) importReplay().catch(show);
+    else $("replayFile").click();
+  };
+  $("replayFile").onchange = (event) => {
+    const file = event.target.files[0];
+    event.target.value = "";
+    if (file) importReplay(file).catch(show);
+  };
   $("custom").onchange = () => {
     try {
       devices(selected());
@@ -1295,6 +1373,7 @@ async function init() {
       show(e);
     }
   };
+  $("replayConcurrency").oninput = () => { concurrencyEdited = true; };
   $("form").oninput = estimate;
   $("form").onsubmit = openStartDialog;
   $("stop").onclick = stopJob;

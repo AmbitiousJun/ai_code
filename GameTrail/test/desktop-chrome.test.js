@@ -18,17 +18,18 @@ test('桌面窗口控制桥与普通浏览器模式', {timeout:60000}, async t =
   assert.equal(await normal.locator('.window-controls').isVisible(),false);
   await normal.close();
   const page=await browser.newPage({viewport:{width:960,height:650}});
-  let maximized=false; const actions=[];
+  let maximized=false, platform='windows'; const actions=[];
   await page.route('**/api/desktop/**',async route=>{
     const url=new URL(route.request().url()), action=url.searchParams.get('action');
     if(url.pathname.endsWith('/status')) return route.fulfill({status:204});
-    if(action==='state') return route.fulfill({json:{platform:'windows',frameless:true,maximized}});
+    if(action==='state') return route.fulfill({json:{platform,frameless:platform==='windows',maximized}});
     actions.push([action,url.searchParams.get('edge')]);
     if(action==='toggle-maximize') maximized=!maximized;
     return route.fulfill({status:200,body:'{}'});
   });
   await page.goto(base); await page.evaluate(()=>window.gameTrailDesktopReady);
   assert.equal(await page.locator('.window-controls').isVisible(),true);
+  assert.equal((await page.locator('.brand').boundingBox()).x,18);
   await page.locator('[data-window-action=minimize]').click();
   await page.waitForFunction(()=>document.documentElement.dataset.maximized==='false');
   await page.locator('[data-window-action=toggle-maximize]').click();
@@ -49,4 +50,10 @@ test('桌面窗口控制桥与普通浏览器模式', {timeout:60000}, async t =
   await page.waitForTimeout(100);
   assert.ok(actions.some(a=>a[0]==='minimize') && actions.some(a=>a[0]==='close'));
   assert.equal(actions.filter(a=>a[0]==='drag').length,before+1);
+
+  platform='darwin';
+  await page.reload(); await page.evaluate(()=>window.gameTrailDesktopReady);
+  assert.equal(await page.locator('.window-controls').isVisible(),false);
+  assert.ok((await page.locator('.brand').boundingBox()).x>=100);
+  assert.equal((await page.locator('.app-shell').boundingBox()).y,48);
 });

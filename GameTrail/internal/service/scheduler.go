@@ -36,42 +36,9 @@ func (s *Service) start(cfg M, saved *replayTask, full bool, rerecord []any) (st
 	if e != nil {
 		return "", e
 	}
-	groups := map[string][]any{}
-	if saved != nil {
-		for k, v := range saved.Groups {
-			groups[k] = v
-		}
-	}
-	first := len(planned)
-	for i, r := range planned {
-		if r["phase"] == "replay" {
-			first = i
-			break
-		}
-	}
-	if saved != nil && str(planned[0]["primary"]) == "" && cfg["recordedVariables"] != nil {
-		original := clone(cfg)
-		original["variables"] = cfg["recordedVariables"]
-		original["variableOrder"] = cfg["recordedVariableOrder"]
-		oldRows, err := Plan(original, cfg["recordedVariableOrder"] == nil)
-		if err != nil {
-			return "", err
-		}
-		identity := func(r M) string { return encode([]any{obj(r["device"])["id"], r["vars"]}) }
-		byIdentity := map[string][]any{}
-		for _, r := range oldRows {
-			if r["phase"] == "replay" {
-				byIdentity[identity(r)] = saved.Groups[str(r["group"])]
-			}
-		}
-		groups = map[string][]any{}
-		for _, r := range planned[first:] {
-			v := byIdentity[identity(r)]
-			if v == nil {
-				v = []any{}
-			}
-			groups[str(r["group"])] = v
-		}
+	groups, first, e := replayGroups(cfg, saved, planned)
+	if e != nil {
+		return "", e
 	}
 	rows := planned
 	if saved != nil {
@@ -636,4 +603,45 @@ func (s *Service) runJob(ctx context.Context, cancel context.CancelFunc, job, cf
 		}
 	}
 	s.mu.Unlock()
+}
+
+func replayGroups(cfg M, saved *replayTask, planned []M) (map[string][]any, int, error) {
+	groups := map[string][]any{}
+	if saved != nil {
+		for k, v := range saved.Groups {
+			groups[k] = v
+		}
+	}
+	first := len(planned)
+	for i, r := range planned {
+		if r["phase"] == "replay" {
+			first = i
+			break
+		}
+	}
+	if saved != nil && str(planned[0]["primary"]) == "" && cfg["recordedVariables"] != nil {
+		original := clone(cfg)
+		original["variables"] = cfg["recordedVariables"]
+		original["variableOrder"] = cfg["recordedVariableOrder"]
+		oldRows, err := Plan(original, cfg["recordedVariableOrder"] == nil)
+		if err != nil {
+			return nil, 0, err
+		}
+		identity := func(r M) string { return encode([]any{obj(r["device"])["id"], r["vars"]}) }
+		byIdentity := map[string][]any{}
+		for _, r := range oldRows {
+			if r["phase"] == "replay" {
+				byIdentity[identity(r)] = saved.Groups[str(r["group"])]
+			}
+		}
+		groups = map[string][]any{}
+		for _, r := range planned[first:] {
+			v := byIdentity[identity(r)]
+			if v == nil {
+				v = []any{}
+			}
+			groups[str(r["group"])] = v
+		}
+	}
+	return groups, first, nil
 }

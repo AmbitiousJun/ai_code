@@ -25,7 +25,7 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/events"
 )
 
-var version = "0.7.12"
+var version = "0.7.13"
 
 func main() {
 	if err := run(); err != nil {
@@ -158,7 +158,12 @@ func run() error {
 		app = application.New(application.Options{Name: "GameTrail", Description: "GameTrail 游戏资源预热器", Icon: desktopIcon(), OnShutdown: func() { shutdown.ready.Store(true) }, Mac: application.MacOptions{ApplicationShouldTerminateAfterLastWindowClosed: true}})
 		shutdown.quit = app.Quit
 		svc.OnQuit = shutdown.request
-		mainWindow = app.Window.NewWithOptions(application.WebviewWindowOptions{Title: "GameTrail", Width: 1440, Height: 960, MinWidth: 960, MinHeight: 650, URL: base, Frameless: runtime.GOOS == "windows"})
+		mainWindow = app.Window.NewWithOptions(application.WebviewWindowOptions{
+			Title: "GameTrail", Width: 1440, Height: 960, MinWidth: 960, MinHeight: 650, URL: base,
+			Frameless: runtime.GOOS == "windows",
+			// AppKit owns dragging and traffic lights on the transparent toolbar.
+			Mac: application.MacWindow{TitleBar: application.MacTitleBarHiddenInsetUnified},
+		})
 		mainWindow.RegisterHook(events.Common.WindowClosing, func(event *application.WindowEvent) {
 			// Wails emits WindowClosing again while App.Quit closes all windows.
 			if !shutdown.ready.Load() {
