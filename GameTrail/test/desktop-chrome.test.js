@@ -56,4 +56,14 @@ test('桌面窗口控制桥与普通浏览器模式', {timeout:60000}, async t =
   assert.equal(await page.locator('.window-controls').isVisible(),false);
   assert.ok((await page.locator('.brand').boundingBox()).x>=100);
   assert.equal((await page.locator('.app-shell').boundingBox()).y,48);
+  actions.length = 0;
+  await page.mouse.move(400,20);
+  await page.mouse.down();
+  const sent = page.waitForRequest(r => r.url().endsWith('window?action=drag'));
+  await page.mouse.move(420,20);
+  await sent;
+  await page.mouse.up();
+  await page.mouse.click(1,1);
+  await page.waitForLoadState('networkidle');
+  assert.deepEqual(actions, [['drag',null]]);
 });

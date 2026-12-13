@@ -1,6 +1,6 @@
 {
   "name": "gametrail",
-  "version": "0.7.14",
+  "version": "0.7.15",
   "directories": {
     "test": "test"
   },
@@ -10,6 +10,8 @@
     "browsers": "node scripts/install-browsers.js",
     "package:win": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package-win.ps1",
     "package:mac": "bash scripts/package-mac.sh",
+    "dev:mcp": "node scripts/host-go.cjs dev:mcp",
+    "check:mcp": "node scripts/check-mcp.mjs",
     "start:service": "node scripts/host-go.cjs run -tags purego . --service",
     "test:go": "node scripts/host-go.cjs test -tags purego ./...",
     "webkit:diagnose": "node scripts/webkit-diagnostics/cli.cjs"

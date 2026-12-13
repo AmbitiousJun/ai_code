@@ -30,8 +30,8 @@ func (b *desktopBridge) handleMainWindow(w http.ResponseWriter, r *http.Request)
 		json.NewEncoder(w).Encode(map[string]any{"platform": runtime.GOOS, "frameless": runtime.GOOS == "windows", "maximized": b.mainWindow.IsMaximised()})
 		return
 	}
-	// Native title bars remain responsible for window controls on other hosts.
-	if runtime.GOOS != "windows" {
+	// macOS shares the web drag region but keeps its native window controls.
+	if runtime.GOOS != "windows" && !(runtime.GOOS == "darwin" && action == "drag") {
 		http.Error(w, "unsupported window action", http.StatusBadRequest)
 		return
 	}

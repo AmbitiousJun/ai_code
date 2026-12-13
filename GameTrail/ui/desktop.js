@@ -4,6 +4,10 @@ window.gameTrailDesktopReady = (async () => {
   const response = await fetch('/api/desktop/status').catch(() => null);
   if (response?.status !== 204 || window.__gameTrailDesktop) return;
   window.__gameTrailDesktop = true;
+  // Our loopback pages do not load Wails' asset-server runtime. Release
+  // queued ExecJS calls (including MCP) once the desktop bridge is ready.
+  const bridge = window.webkit?.messageHandlers?.external ?? window.chrome?.webview;
+  bridge?.postMessage('wails:runtime:ready');
   const request = async (route, options) => {
     const result = await fetch(route, options);
     if (!result.ok) throw Error(await result.text() || '桌面窗口操作失败');
@@ -15,7 +19,7 @@ window.gameTrailDesktopReady = (async () => {
   if (titlebar) {
     const controls = titlebar.querySelector('.window-controls');
     const windowAction = (action, edge) => request('/api/desktop/window?action=' + action + (edge ? '&edge=' + edge : ''), {method:'POST'});
-    let maximized = false, nativeControls = false, syncing = false;
+    let canDrag = false, maximized = false, nativeControls = false, syncing = false;
     const syncState = async () => {
       if (syncing) return;
       syncing = true;
@@ -25,6 +29,7 @@ window.gameTrailDesktopReady = (async () => {
         const state = await result.json();
         document.documentElement.dataset.platform = state.platform;
         nativeControls = state.platform === 'windows' && state.frameless;
+        canDrag = nativeControls || state.platform === 'darwin';
         maximized = state.maximized;
         document.documentElement.dataset.maximized = String(maximized);
         if (controls) controls.hidden = !nativeControls;
@@ -49,7 +54,7 @@ window.gameTrailDesktopReady = (async () => {
       !target.closest('button,select,input,textarea,a,[contenteditable]:not([contenteditable="false"]),[data-window-action]');
     let pendingDrag = null;
     const resizeEdge = event => {
-      if (maximized) return '';
+      if (!nativeControls || maximized) return '';
       const width = document.documentElement.clientWidth, height = document.documentElement.clientHeight;
       // Avoid the scrollbar gutter, while preserving native-sized edge targets.
       if (event.clientX >= width || event.clientY >= height) return '';
@@ -58,15 +63,15 @@ window.gameTrailDesktopReady = (async () => {
       return x || y ? y + x + '-resize' : '';
     };
     document.addEventListener('mousedown', event => {
-      if (!nativeControls || event.button !== 0) return;
+      if (!canDrag || event.button !== 0) return;
       const edge = resizeEdge(event);
       if (edge) { event.preventDefault(); void act('resize', edge); return; }
       if (draggable(event.target) && event.detail === 1) pendingDrag = {x:event.clientX, y:event.clientY};
     }, true);
     document.addEventListener('mousemove', event => {
-      if (!nativeControls) return;
+      if (!canDrag) return;
       const edge = resizeEdge(event);
-      document.documentElement.style.cursor = edge || '';
+      if (nativeControls) document.documentElement.style.cursor = edge;
       if (pendingDrag && event.buttons === 1 && Math.hypot(event.clientX-pendingDrag.x, event.clientY-pendingDrag.y) >= 3) {
         pendingDrag = null;
         event.preventDefault();
