@@ -260,10 +260,16 @@
       hidden
     >
       <div class="view-heading">
+        <button id="importReplay" type="button">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>
+          导入 .gt
+        </button>
+        <input type="file" id="replayFile" accept=".gt" hidden />
         <p class="eyebrow">REPLAYS</p>
         <h1 tabindex="-1">重放任务 <small id="replayCount"></small></h1>
-        <p>保存录入路径，随时继续上次进度。</p>
+        <p>导入后同步工作台配置，保留路径、检查点和进度。仅导入可信文件。</p>
       </div>
+      <p id="importStatus" role="status" hidden></p>
       <div id="replayTools" hidden>
         <label class="check"
           ><input type="checkbox" id="allReplays" />全选</label

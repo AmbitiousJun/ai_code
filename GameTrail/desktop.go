@@ -132,6 +132,31 @@ func (b *desktopBridge) register(mux *http.ServeMux) {
 		}
 		w.WriteHeader(204)
 	})
+	mux.HandleFunc("/api/desktop/import-replay", func(w http.ResponseWriter, r *http.Request) {
+		if !b.allowed(w, r) {
+			return
+		}
+		path, err := b.app.Dialog.OpenFile().AddFilter("GameTrail 重放任务", "*.gt").PromptForSingleSelection()
+		if err != nil {
+			http.Error(w, "无法选择重放文件", 500)
+			return
+		}
+		if path == "" {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		file, err := os.Open(path)
+		if err != nil {
+			http.Error(w, "无法打开重放文件", 400)
+			return
+		}
+		defer file.Close()
+		input := r.Clone(r.Context())
+		input.URL.Path = "/api/replays/import"
+		input.Header.Set("Content-Type", "application/json")
+		input.Body = file
+		mux.ServeHTTP(w, input)
+	})
 	mux.HandleFunc("/api/desktop/save", func(w http.ResponseWriter, r *http.Request) {
 		if !b.allowed(w, r) {
 			return

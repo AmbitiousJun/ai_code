@@ -4,7 +4,9 @@
 
 Windows x64 便携版为 dist/GameTrail-0.7.11.exe（0.7.11）。双击后自动启动本地服务并进入 Wails v3.1.0 原生桌面窗口；主窗口使用一体化标题栏，支持拖动空白区、双击最大化或还原，以及最小化、关闭和边缘缩放。Go 主程序将内嵌的 Playwright 专用 Node 驱动与浏览器解压到本次启动专用的临时目录，正常退出时清理。设置、缓存、报告和已保存的重放任务继续使用原数据目录。发行时只需复制这个 EXE。关闭主窗口（右上角 X 或 Alt+F4）即退出整个程序，即使录制或报告子窗口仍打开；退出时取消任务、保留已保存的重放断点、回收浏览器和驱动并清理本次临时运行目录。单独关闭子窗口不退出主程序。
 
-历史版本 GameTrail-0.6.9-macOS-arm64.zip 使用 Node/Swift 浏览器工作台包。0.7.12 macOS arm64 构建脚本生成 Wails 桌面 App，已在本机打包并通过解压后的严格签名校验，尚未完成 GUI 实机验收。历史包解压并双击 GameTrail.app 后，在默认浏览器打开工作台。发行包自带 Node、Chromium、WebKit 和 Apple Vision 文字识别组件。历史浏览器工作台包使用右上角“退出程序”关闭服务；运行中先点“停止”。关闭工作台标签页后，可再次打开应用。
+macOS arm64 打开 `dist/GameTrail-0.7.13-macOS-arm64.dmg`，将 `GameTrail.app` 拖入 Applications 后启动。主窗口顶栏与工作台融为一体，保留原生红绿灯。应用内置 Node、Chromium、WebKit 和 Apple Vision OCR。
+
+**跨机器重放**　在“重放任务”中点击“导出 .gt”，将文件复制到另一台机器，在同一页面选择“导入 .gt”。导入会新建任务并载入工作台配置，不会自动执行。点“继续重放”接续各环境断点，已完成的任务可点“全量重跑”。“载入配置”可随时查看原机的模板、变量、设备、并发及等待和匹配参数。文件包含入口、变量、录制路径和检查点截图样本（明文，最大 128 MiB），请仅与可信来源交换。缓存和报告留在原机。
 
 1. 默认入口为虚构模板 `https://game.example.invalid/play/{gameId}?lang={lang}`，启动前请换成实际入口。变量按行填写，例如 `gameId=demo-a,demo-b,demo-c` 和 `lang=en-US,fr-FR`。组合按配置框的行顺序由外到内展开，每行按填写顺序取值，替换 URL 时编码。设置主隔离变量后，并发回放优先分配不同主变量值的环境，可跨第一行变量的原批次；例如按 gameId 隔离时，会优先同时运行不同游戏，其次优先活动数较少的机型，同等条件按环境原索引安排，再补同游戏的其他语言或机型。主变量留空时回放保留原批次顺序：多变量按第一行当前值跑完后再进入下一个值，只有一个变量时各值仍可并发。单任务的模板组合数和运行数均无固定上限。选择两个设备、按 gameId 隔离并开启探索时，共执行 3 次发现和 12 次回放。
 2. 勾选设备。内置 Windows Chrome、macOS Safari、iPhone 和 Android 的横竖屏预设。Safari 和 iPhone 预设在两种主机上均使用 WebKit。Android 竖屏与 iPhone 竖屏共用 390×664 CSS 像素视口、390×844 屏幕和 3 倍像素比。自定义配置在“自定义机型与探索参数”里填写，离开输入框后即可勾选。例如：
@@ -13,7 +15,7 @@ Windows x64 便携版为 dist/GameTrail-0.7.11.exe（0.7.11）。双击后自动
    [{"id":"tablet","name":"平板横屏","engine":"chromium","viewport":{"width":1024,"height":768},"deviceScaleFactor":2,"isMobile":true,"hasTouch":true}]
    ```
 
-3. 点击“启动任务”后，在主题确认弹窗中选择“直接运行”或“清除缓存并运行”。清除仅删除资源缓存，按钮显示旋转动画和阶段提示，清除成功后才启动；失败时可在弹窗重试，取消不启动。每个入口和设备使用单独的浏览器上下文；模板变量 lang 同时设置浏览器 locale。手动录入最多同时运行 min(2, 并发实例数) 个组，自动发现仍串行运行。普通资源加载和路径重放均按环境并发，每个环境内的路径依次执行；“并发实例数”留空时取本任务所选机型数，填写 1 可串行运行。启动已保存任务时同样采用工作台的并发设置。运行中可在监控区“实时并发”使用减号、数字输入、加号和“应用”调整目标，配置区收起后仍可操作；提高目标会补充可运行环境，降低目标不取消活动环境，待它们结束后再按新目标准入。任务包含 Windows WebKit 设备时，程序会先预热一次共享图形环境，再启动所选环境；Safari 与 iPhone 等 WebKit 环境在当前租约批次内共享浏览器进程，各环境仍使用独立上下文并发执行；批次排空后回收并预热新进程。Windows 共享 WebKit 首次预热失败后每隔 3 秒重试，最多重试 5 次；成功后才启动任何环境，全部失败则终止本次任务，不推进已保存重放进度。macOS 宿主沿用原启动方式。共享 WebKit 启动失败时，时间线显示启动、静音助手、连接、建页或 WebGL 校验的失败环节与固定原因，便于区分超时、进程退出、连接断开和图形初始化异常。每个环境从开始导航起默认最多等待 60 秒；按来源和路径去重的 GET 全部结束且连续一个静默窗口无新活动时提前继续。工作台可配置 GET 静默窗口（0.1–30 秒，默认 1 秒），重载入口和点击后等待也采用该窗口。到上限仍未 GET 静默或入口导航超时（导航最多 45 秒），该环境进入队尾，其他独立环境先完成首次执行（包含后续变量批次），随后最多重试 3 次；成功或耗尽才计入完成，耗尽标为失败并继续其余环境。重试成功保留超时历史。录入在本阶段末尾重试；发现超时只推迟同组的依赖回放。手动录入每条路径最多 100 个动作。源码模式每个发现环境默认最多试 8 个函数；切换到按钮模式时，同一参数表示每条路径的最大点击深度。页面加载等待上限可设为任意正整数秒。
+3. 点击“启动任务”后，在主题确认弹窗中选择“直接运行”或“清除缓存并运行”。清除仅删除资源缓存，按钮显示旋转动画和阶段提示，清除成功后才启动；失败时可在弹窗重试，取消不启动。每个入口和设备使用单独的浏览器上下文；模板变量 lang 同时设置浏览器 locale。手动录入最多同时运行 min(2, 并发实例数) 个组，自动发现仍串行运行。普通资源加载和路径重放均按环境并发，每个环境内的路径依次执行；“并发实例数”留空时取本任务所选机型数，填写 1 可串行运行。已保存任务默认使用录制时的并发设置，启动前可在工作台手动调整。运行中可在监控区“实时并发”使用减号、数字输入、加号和“应用”调整目标，配置区收起后仍可操作；提高目标会补充可运行环境，降低目标不取消活动环境，待它们结束后再按新目标准入。任务包含 Windows WebKit 设备时，程序会先预热一次共享图形环境，再启动所选环境；Safari 与 iPhone 等 WebKit 环境在当前租约批次内共享浏览器进程，各环境仍使用独立上下文并发执行；批次排空后回收并预热新进程。Windows 共享 WebKit 首次预热失败后每隔 3 秒重试，最多重试 5 次；成功后才启动任何环境，全部失败则终止本次任务，不推进已保存重放进度。macOS 宿主沿用原启动方式。共享 WebKit 启动失败时，时间线显示启动、静音助手、连接、建页或 WebGL 校验的失败环节与固定原因，便于区分超时、进程退出、连接断开和图形初始化异常。每个环境从开始导航起默认最多等待 60 秒；按来源和路径去重的 GET 全部结束且连续一个静默窗口无新活动时提前继续。工作台可配置 GET 静默窗口（0.1–30 秒，默认 1 秒），重载入口和点击后等待也采用该窗口。到上限仍未 GET 静默或入口导航超时（导航最多 45 秒），该环境进入队尾，其他独立环境先完成首次执行（包含后续变量批次），随后最多重试 3 次；成功或耗尽才计入完成，耗尽标为失败并继续其余环境。重试成功保留超时历史。录入在本阶段末尾重试；发现超时只推迟同组的依赖回放。手动录入每条路径最多 100 个动作。源码模式每个发现环境默认最多试 8 个函数；切换到按钮模式时，同一参数表示每条路径的最大点击深度。页面加载等待上限可设为任意正整数秒。
 4. 左侧导航切换工作台、重放任务、任务报告和设置。工作台配置区与监控区独立滚动，启动/停止固定在配置区底部；可用带侧栏图标的“收起配置”扩大监控空间。点击“停止”立即显示旋转提示和“正在停止…”，清理完成前保持禁用，避免重复操作。顶栏显示当前服务版本，在“设置”选择浅色、深色或适应系统。主题随数据目录保存，工作台与录制窗口共用。时间线及报告资源清单中的 HTTP(S) 链接可在新标签页打开。运行监控默认展开可横向滚动的实例预览列表，约每 1–2 秒更新一次，可折叠。时间线和任务历史显示北京时间，新写入的逐请求日志使用带 +08:00 偏移的时间戳。时间线可筛选异常、探索、iframe 或缓存命中。任务运行时，进度条持续从左向右扫光。总进度包含发现和回放运行。“已运行环境”统计首次执行已结束的环境，含页面超时或目标匹配失败待重试，重试不重复累计；“已完成”与进度条按最终结束的环境计算。待重试环境单列显示排队及正在重试的总数，并标明正在重试数。GET 200 指标按完整 URL 去重。同 URL 跨设备或语言的具体结果可查逐请求日志。黄色和红色事件附文字。顶部异常次数统计网络失败及 HTTP 4xx/5xx。
 5. 任务报告支持勾选多项或全选。主题确认弹窗显示所选数量及报告、日志和截图的删除范围，默认聚焦取消；Esc、关闭或点击背景可取消。确认后显示删除进度，失败时保留弹窗供重试。重放任务删除使用相同交互。
 6. 在“任务报告”打开某个环境的结束截图，展开成功资源清单，或下载 JSON 和 NDJSON。report.json 中的 runs 数组记录入口、设备、变量和异常数。resources[].runs 可反查各资源出现在哪些环境。events.ndjson 记录时间、运行序号、方法、URL、HTTP 状态、来源和探索事件。报告保留完整 URL，使用生产 token 时需注意报告的存放与分享范围。
@@ -103,7 +105,7 @@ source=network 表示浏览器观察到网络响应，cache 表示本机命中�
 | internal/service/scheduler.go、environment_queue.go、exploration.go | Go 任务生命周期、单事件循环环境队列、动态并发准入与主变量分组、索引断点兼容、按钮 DFS、源码候选、路径和报告 |
 | internal/service/manual_record.go、manual_replay.go | Go 手动录入、验证、重录与逐路径回放状态机 |
 | internal/service/replay_steps.go、browser_recovery.go | Go 单路径回放策略、阈值与遮罩重试、GET/frame 验证、浏览器重建和入口重试决策 |
-| internal/service/cache.go、replay.go、driver.go、service.go | modernc SQLite 缓存/断点、API、NDJSON 浏览器 IPC、文件传输与服务生命周期 |
+| internal/service/cache.go、replay.go、replay_file.go、driver.go、service.go | modernc SQLite 缓存/断点、.gt 文件校验与事务导入、API、NDJSON 浏览器 IPC、文件传输与服务生命周期 |
 | internal/service/webkit_host.go、webkit_recovery.go、webkit_resources.go、webkit_resources_windows.go、webkit_resources_other.go、webkit_process_windows.go、webkit_process_other.go | Windows 共享 WebKit 租约批次、图形预热、资源软排空、任务级执行代际与内存暂停自动续跑；自有树 Win32 只读采样、可信根句柄及有界清理 |
 | internal/service/driver_process_windows.go、driver_process_other.go | 环境驱动私有进程隔离；Windows Job 在 Node 退出后回收独立浏览器后代，不影响共享 WebKit 主进程 |
 | internal/pixels/ | 有界并发、可取消的 20/32 像素匹配、PNG 图标轮廓、画布采样、Vision/Tesseract 调用及 TSV 解析 |
@@ -118,7 +120,7 @@ source=network 表示浏览器观察到网络响应，cache 表示本机命中�
 | ui/ | 原生 HTML/CSS/JavaScript 工作台与录制窗口；shell.js 管理独立视图和配置区，desktop.js 连接桌面窗口/外链/下载桥接 |
 | native/GameTrail.ico、GameTrail.icns、winres.json、vision.swift | 两平台图标、Windows PE 图标/版本/高 DPI 资源模板与 Apple Vision OCR |
 | native/windows-webkit/ | WebKit 音频助手、LibreSSL SNI 补丁和许可证；安装及打包核对原 DLL 哈希 |
-| scripts/host-go.cjs、package-win.ps1、package-mac.sh、install-browsers.js | 本机平台 Go 启动/测试、单 EXE/App 打包和锁定浏览器安装 |
+| scripts/host-go.cjs、package-win.ps1、package-mac.sh、install-browsers.js | 本机平台 Go 启动/测试、单 EXE/DMG 打包和锁定浏览器安装 |
 | scripts/webkit-diagnostics/ | 独立 WebKit 能力采集、报告比较及可选浏览器页面，不进入发行包 |
 | scripts/perf-cache.cjs | 使用独立临时数据和本机站点测量冷暖缓存、串行及并发加载 |
 | test/reference/ | 旧 SQLite/配置、DFS/源码/录入/图像算法及启动器快照，仅作回归参照，不进入发行包；旧 Node HTTP 服务已删除 |
@@ -143,7 +145,7 @@ npm test
 npm run package:mac
 ```
 
-macOS 打包需要 Go、Swift 编译工具（Vision OCR）和 Node 24。可用 GAMETRAIL_NODE 指定打包时内嵌的 Node 路径。发行包在本机生成。打包脚本在资源及 Info.plist 就位后为完整 App 执行 ad hoc 签名，通过 codesign --verify --deep --strict 校验后再生成 ZIP。此版本未使用 Developer ID 签名或 Apple 公证。
+macOS 打包需要 Go、Swift 编译工具（Vision OCR）和 Node 24。可用 GAMETRAIL_NODE 指定打包时内嵌的 Node 路径。发行包在本机生成。打包脚本在资源及 Info.plist 就位后为完整 App 执行 ad hoc 签名，通过 codesign --verify --deep --strict 校验后生成带 Applications 快捷方式的压缩 DMG，通过 hdiutil verify 后替换 dist 下的同名文件。此版本未使用 Developer ID 签名或 Apple 公证。
 
 macOS 默认数据目录为 ~/Library/Application Support/GameTrail，Windows 为用户目录的 .gametrail 子目录。GAMETRAIL_DATA 可覆盖路径；PORT 可固定端口；GAMETRAIL_RESOURCE_DIR 可指定开发资源目录，--service 以无桌面窗口模式启动供自动化测试。cache/ 保存正文及索引，settings.json 保存最近的任务配置，reports/ 按任务保存报告、结束截图和原始事件。手动清缓存仅清理 cache/ 中的资源条目。
 

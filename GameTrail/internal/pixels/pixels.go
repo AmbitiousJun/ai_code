@@ -199,15 +199,11 @@ func scanWithPool(ctx context.Context, r Request, pool *Pool) (Result, error) {
 		return Result{}, err
 	}
 	t := r.Template
-	side := t.Side
-	if side != 32 {
-		side = 20
+	side, rgb, err := t.samples()
+	if err != nil {
+		return Result{}, err
 	}
 	n := side * side
-	rgb, err := base64.StdEncoding.DecodeString(t.RGB)
-	if err != nil || len(rgb) != n*3 || t.Width < 8 || t.Height < 8 || t.ViewWidth < t.Width || t.ViewHeight < t.Height || t.ViewWidth > 8192 || t.ViewHeight > 8192 {
-		return Result{}, errors.New("invalid pixel template")
-	}
 	cfg, _, err := image.DecodeConfig(bytes.NewReader(r.Bytes))
 	if err != nil {
 		return Result{}, err
@@ -245,21 +241,13 @@ func scanWithPool(ctx context.Context, r Request, pool *Pool) (Result, error) {
 		mean += luma[i]
 	}
 	if side == 32 && t.Detail != "" {
-		raw, e := base64.StdEncoding.DecodeString(t.Detail)
-		if e != nil {
-			return Result{}, e
-		}
-		dc, _, e := image.DecodeConfig(bytes.NewReader(raw))
-		if e != nil || dc.Width > 128 || dc.Height > 128 {
-			return Result{}, errors.New("invalid detail")
-		}
-		crop, _, e := image.Decode(bytes.NewReader(raw))
+		crop, e := t.detailImage()
 		if e != nil {
 			return Result{}, e
 		}
 		mean = 0
 		for i := range luma {
-			x, y, right, bottom := cell(i, side, dc.Width, dc.Height)
+			x, y, right, bottom := cell(i, side, crop.Bounds().Dx(), crop.Bounds().Dy())
 			sum := 0.0
 			for yy := y; yy < bottom; yy++ {
 				for xx := x; xx < right; xx++ {
@@ -637,4 +625,42 @@ func cell(i, side, w, h int) (x, y, right, bottom int) {
 	right = min(w, max(x+1, round(float64((i%side+1)*w)/float64(side))))
 	bottom = min(h, max(y+1, round(float64((i/side+1)*h)/float64(side))))
 	return
+}
+
+func (t Template) detailImage() (image.Image, error) {
+	raw, e := base64.StdEncoding.DecodeString(t.Detail)
+	if e != nil {
+		return nil, e
+	}
+	dc, _, e := image.DecodeConfig(bytes.NewReader(raw))
+	if e != nil || dc.Width > 128 || dc.Height > 128 {
+		return nil, errors.New("invalid detail")
+	}
+	crop, _, e := image.Decode(bytes.NewReader(raw))
+	if e != nil {
+		return nil, e
+	}
+	return crop, nil
+}
+
+// Validate checks the same samples and detail image used by the matcher.
+func (t Template) Validate() error {
+	side, _, err := t.samples()
+	if err == nil && side == 32 && t.Detail != "" {
+		_, err = t.detailImage()
+	}
+	return err
+}
+
+func (t Template) samples() (int, []byte, error) {
+	side := t.Side
+	if side != 32 {
+		side = 20
+	}
+	n := side * side
+	rgb, err := base64.StdEncoding.DecodeString(t.RGB)
+	if err != nil || len(rgb) != n*3 || t.Width < 8 || t.Height < 8 || t.ViewWidth < t.Width || t.ViewHeight < t.Height || t.ViewWidth > 8192 || t.ViewHeight > 8192 {
+		return 0, nil, errors.New("invalid pixel template")
+	}
+	return side, rgb, nil
 }
