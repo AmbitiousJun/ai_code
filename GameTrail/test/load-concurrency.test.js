@@ -60,7 +60,7 @@ test("关闭探索时，工作台按默认和自定义并发数加载资源并�
   await page.locator("#explore").uncheck();
   await page.locator("#template").fill("http://127.0.0.1:" + site.address().port + "/{gameId}");
   await page.locator("#variables").fill("gameId=a,b,c");
-  await page.locator("summary").filter({hasText:"自定义机型与探索参数"}).click();
+  await page.locator(".configuration summary").filter({hasText:"高级参数"}).click();
   await page.locator("#quietSeconds").fill("3");
   for (const [limit, twoDevices, expected] of [["", true, 2], ["2", false, 2], ["1", false, 1]]) {
     release();

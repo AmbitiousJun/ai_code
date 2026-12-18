@@ -29,7 +29,7 @@ function harness() {
   };
   const document = { getElementById: el, activeElement: null, querySelector: () => el("heading") };
   const requests = [], errors = [];
-  const context = vm.createContext({ document, show: e => errors.push(e.message), fetch: (route, options) => new Promise((resolve, reject) => requests.push({ route, data: JSON.parse(options?.body || "null"), resolve: value => resolve({ ok: true, json: async () => value }), reject })) });
+  const context = vm.createContext({ document, feedback: message => { el("feedback").textContent = message; }, show: e => errors.push(e.message), fetch: (route, options) => new Promise((resolve, reject) => requests.push({ route, data: JSON.parse(options?.body || "null"), resolve: value => resolve({ ok: true, json: async () => value }), reject })) });
   vm.runInContext(source.slice(0, source.indexOf("function devices(")), context);
   vm.runInContext(source.slice(source.indexOf("let startConfig ="), source.indexOf("async function estimate()")), context);
   vm.runInContext(source.slice(source.indexOf("let cacheReady ="), source.indexOf("async function poll()")), context);

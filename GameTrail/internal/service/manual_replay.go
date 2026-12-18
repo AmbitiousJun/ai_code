@@ -33,7 +33,7 @@ func (s *Service) executeManualReplay(ctx context.Context, run int, start M, pat
 	}
 	for i := from; i < total; i++ {
 		if len(paths) > 0 {
-			emit(M{"kind": "action", "message": fmt.Sprintf("批量重放路径 %d", i+1)})
+			emit(M{"kind": "action", "pathNumber": i + 1, "message": fmt.Sprintf("批量重放路径 %d", i+1)})
 		}
 		policy := &browserRecovery{row: obj(start["row"]), session: true, bounded: true, wait: sleepExploration, emit: emit}
 		var err, stepErr error

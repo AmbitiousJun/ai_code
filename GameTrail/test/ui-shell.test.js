@@ -136,7 +136,7 @@ test("WebKit 鼠标切换主题并在刷新后保留", { timeout: 60000 }, async
   const child = spawnHost({ env: { ...process.env, GAMETRAIL_DATA: dir, PORT: "0" } });
   t.after(async () => { await stopHost(child); fs.rmSync(dir, { recursive: true, force: true }); });
   const base = await hostReady(child);
-  const browser = await require("playwright").webkit.launch();
+  const browser = await require(process.platform === "win32" ? "webkit-win" : "playwright").webkit.launch();
   t.after(() => browser.close());
   const page = await browser.newPage({ colorScheme: "dark" });
   await page.addInitScript(() => {

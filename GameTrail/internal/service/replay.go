@@ -23,7 +23,11 @@ type replayTask struct {
 }
 
 func initReplays(db *sql.DB) error {
-	_, e := db.Exec(`PRAGMA foreign_keys=ON;CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY,name TEXT NOT NULL,config TEXT NOT NULL,groups TEXT NOT NULL,total INTEGER NOT NULL,rowIndex INTEGER DEFAULT 0,pathIndex INTEGER DEFAULT 0);CREATE TABLE IF NOT EXISTS replay_progress(task TEXT REFERENCES tasks(id) ON DELETE CASCADE,env INTEGER,nextPath INTEGER,PRIMARY KEY(task,env))`)
+	_, e := db.Exec(`PRAGMA foreign_keys=ON;CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY,name TEXT NOT NULL,config TEXT NOT NULL,groups TEXT NOT NULL,total INTEGER NOT NULL,rowIndex INTEGER DEFAULT 0,pathIndex INTEGER DEFAULT 0);CREATE TABLE IF NOT EXISTS replay_progress(task TEXT REFERENCES tasks(id) ON DELETE CASCADE,env INTEGER,nextPath INTEGER,PRIMARY KEY(task,env));
+CREATE TABLE IF NOT EXISTS task_dates(task TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE, created INTEGER NOT NULL);
+CREATE TRIGGER IF NOT EXISTS task_created AFTER INSERT ON tasks BEGIN
+ INSERT INTO task_dates VALUES(NEW.id, unixepoch()*1000);
+END;`)
 	return e
 }
 func uuid() string {
@@ -155,7 +159,7 @@ func (s *Service) restart(id string, cfg M, total int, groups map[string][]any) 
 	return tx.Commit()
 }
 func (s *Service) listTasks() ([]M, error) {
-	rows, e := s.replays.Query("SELECT id,name,total,rowIndex,pathIndex FROM tasks ORDER BY rowid DESC")
+	rows, e := s.replays.Query("SELECT id,name,total,rowIndex,pathIndex,COALESCE(created,0) FROM tasks LEFT JOIN task_dates ON task=id ORDER BY tasks.rowid DESC")
 	if e != nil {
 		return nil, e
 	}
@@ -163,11 +167,12 @@ func (s *Service) listTasks() ([]M, error) {
 	out := []M{}
 	for rows.Next() {
 		var id, name string
+		var created int64
 		var total, row, path int
-		if e = rows.Scan(&id, &name, &total, &row, &path); e != nil {
+		if e = rows.Scan(&id, &name, &total, &row, &path, &created); e != nil {
 			return nil, e
 		}
-		out = append(out, M{"id": id, "name": name, "total": total, "rowIndex": row, "pathIndex": path})
+		out = append(out, M{"id": id, "name": name, "total": total, "rowIndex": row, "pathIndex": path, "createdAt": created})
 	}
 	return out, rows.Err()
 }

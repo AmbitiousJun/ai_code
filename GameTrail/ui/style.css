@@ -10,7 +10,7 @@
   --controlEdge: #d6d3d1;
   --soft: #f5f5f4;
   --secondaryText: #44403c;
-  --muted: #78716c;
+  --muted: #686662;
   --summary: #57534e;
   --link: #0f766e;
   --bad: #b42331;
@@ -293,7 +293,8 @@ svg {
   flex-direction: column;
 }
 .config-heading {
-  padding: 18px 18px 14px;
+  padding: 12px 18px;
+  display:flex; align-items:center; justify-content:space-between;
   border-bottom: 1px solid var(--edge);
 }
 .config-heading h2 {
@@ -313,7 +314,7 @@ svg {
   min-height: 0;
 }
 .config-fields > label {
-  margin: 16px 0;
+  margin: 12px 0;
 }
 .config-actions {
   flex: none;
@@ -321,14 +322,8 @@ svg {
   background: var(--surface);
   border-top: 1px solid var(--edge);
 }
-.config-actions #start {
-  width: calc(100% - 124px);
-  margin-right: 5px;
-}
-.config-actions #stop {
-  width: 115px;
-  padding-inline: 7px;
-}
+.config-actions button { width: 100%; min-height: 38px; }
+.config-actions #stop { color: var(--bad); }
 .config-actions p {
   font-size: 12px;
   margin-bottom: 9px;
@@ -353,7 +348,7 @@ label small {
 fieldset {
   border: 0;
   padding: 0;
-  margin: 18px 0;
+  margin: 12px 0;
 }
 legend {
   font-weight: 650;
@@ -444,7 +439,7 @@ details {
 }
 .metrics {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 10px;
 }
 .metrics article {
@@ -580,7 +575,7 @@ details {
   padding: 3px 0 5px;
 }
 #screens figure {
-  flex: 0 0 min(100%, 350px);
+  flex: 0 0 min(100%, var(--width));
   min-width: 0;
   margin: 0;
 }
@@ -598,7 +593,7 @@ details {
 #screens figure div {
   display: grid;
   place-items: center;
-  height: clamp(140px, 29vh, 240px);
+  height: var(--height);
   background: var(--canvas);
   border: 1px solid var(--edge);
   border-radius: 6px;
@@ -971,16 +966,14 @@ button.danger { background: #b42331; color: #fff; }
   .monitor {
     padding: 18px 16px;
   }
-  .metrics {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
+
   .metrics article {
     padding: 10px 12px;
   }
   .metrics strong {
     font-size: 21px;
   }
-  .metrics article:last-child { grid-column: 1 / -1; }
+
   .sectiontitle {
     flex-wrap: wrap;
   }
@@ -1035,9 +1028,7 @@ button.danger { background: #b42331; color: #fff; }
   .library-view {
     padding: 20px 16px;
   }
-  .statusbar-end {
-    display: none;
-  }
+
   .config-fields {
     padding-inline: 14px;
   }
@@ -1051,9 +1042,7 @@ button.danger { background: #b42331; color: #fff; }
 .statusbar {
   font-size: 11px;
 }
-.eyebrow {
-  font-size: 11px;
-}
+
 .brand small {
   font-size: 11px;
 }
@@ -1151,3 +1140,97 @@ button:not(.secondary):not([data-view]):not([data-window-action]):hover {
   margin-right: 14px;
   border-left: 1px solid var(--controlEdge);
 }
+
+/* Workspace */
+#helpConfig, .textAction {
+  padding: 3px 0; min-height: 24px; border: none; color: var(--good);
+  background: transparent; font-size: 12px;
+}
+#helpConfig:hover, .textAction:hover { text-decoration: underline; }
+.config-fields > label small { display: inline; font-weight: 400; margin-left: 4px; }
+.config-fields textarea { margin-top: 5px; }
+.config-fields .fieldRow {
+  display: grid; grid-template-columns: 1fr 56%; align-items: center;
+  margin: 8px 0;
+}
+.fieldRow #primaryVariable { margin: 0; }
+#deviceCount { font-weight: 400; margin-left: 6px; }
+.config-fields fieldset { min-width: 0; border-block: 1px solid var(--edge); padding-bottom: 5px; }
+.config-fields legend { padding-right: 10px; }
+#devices { gap: 2px 6px; }
+#devices label { padding-block: 3px; overflow-wrap: anywhere; }
+.config-fields > .check { flex-direction: row-reverse; justify-content: space-between; font-weight: 600; font-size: 13px; }
+#explore {
+  appearance: none; cursor: pointer; margin: 0; border: none;
+  width: 34px; height: 20px; border-radius: 12px; background: var(--muted); padding: 3px;
+}
+#explore::before { content: ""; display: block; width: 14px; height: 14px; border-radius: 50%; background: white; }
+#explore:checked { background: var(--primary); }
+#explore:checked::before { transform: translateX(14px); background: var(--primaryText); }
+.modeField { margin-top: 6px; }
+.modeField label, [data-connection=online] #connectionStatus {
+  position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%);
+}
+.configuration details { border-bottom: 0; }
+.configuration summary { font-size: 12px; }
+.config-actions #estimate { text-align: center; }
+#configHelp code, #configHelp pre { display: block; background: var(--soft); border-radius: 6px; padding: 10px; white-space: pre-wrap; overflow-wrap: anywhere; }
+#configHelp form { text-align: right; }
+@media (max-height: 800px) {
+  .config-heading { padding-block: 7px; }
+  .config-fields { padding-bottom: 4px; }
+  .config-fields > label, .config-fields fieldset { margin-block: 7px; }
+  .config-fields textarea { min-height: 50px; padding-block: 4px; margin-top: 2px; }
+  .config-fields .fieldRow { margin-block: 5px; }
+  .config-fields .fieldRow input { padding-block: 4px; }
+  #devices label { padding-block: 1px; }
+  .config-actions { padding-block: 7px; }
+  .config-actions p { margin-bottom: 4px; }
+}
+@media (prefers-reduced-motion:no-preference) {
+  button, #explore, #explore::before { transition: background-color 140ms, border-color 140ms, transform 140ms; }
+}
+.planCard, .runSummary, .recentBlock > div:last-child {
+  background: var(--surface); border: 1px solid var(--edge); border-radius: 8px;
+}
+.planCard { padding: 24px; background: linear-gradient(115deg,var(--surface) 35%,var(--selected)); }
+.planTop, .runCounts, .recentBlock > div:last-child > div, #zoomPreview form {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+}
+.planTop h2, #zoomPreview strong { margin: 0 auto 0 0; }
+#planMode { color: var(--good); font-size: 12px; }
+#planSize { font-weight: 650; font-size: clamp(20px, 2vw, 30px); margin: 20px 0 4px; }
+#planBreakdown { margin: 0; color: var(--secondaryText); }
+#planNote { margin: 16px 0 0; color: var(--warn); }
+.planCard p:empty { display: none; }
+.recentBlock { margin-top: 24px; }
+.recentBlock > div:last-child { color: var(--muted); padding: 16px; margin-top: 8px; }
+.recentBlock > div:last-child > div + div { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--edge); }
+.recentBlock span { flex: 1; min-width: 6em; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.monitor { font-variant-numeric: tabular-nums; }
+.runSummary { padding: 16px; margin-bottom: 12px; }
+.runSummary strong { font-size: 20px; }
+.runCounts, #elapsed { color: var(--muted); font-size: 12px; }
+#percent, #completed { color: var(--good); }
+#openResult { margin-left: auto; }
+#showErrors { width: 100%; color: inherit; background: transparent; padding: 0; text-align: left; border: none; }
+#showErrors:hover small { text-decoration: underline; }
+#status:is([data-state=failed],[data-state=partial]) { color: var(--bad); background: var(--surface); }
+#status[data-state=cancelled] { color: var(--summary); background: var(--soft); }
+.previewTools { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 0 0 10px; }
+.previewTools button { font-size: 12px; padding: 3px 10px; min-height: 28px; background: var(--surface); color: var(--secondaryText); }
+.previewTools [aria-pressed=true] { background: var(--selected); color: var(--good); border-color: var(--good); }
+#screens { --width: 320px; --height: 200px; }
+#screens[data-size=small] { --width: 200px; --height: 135px; }
+#screens[data-size=large] { --width: 500px; --height: 320px; }
+#screens.grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,var(--width)),1fr)); }
+#screens figcaption span, #screens figcaption small { display: block; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+#screens figcaption span { color: var(--text); }
+#screens figure.attention small { color: var(--warn); }
+#screens figure div { cursor: zoom-in; }
+#screens figure div:focus-visible { outline: 2px solid var(--good); outline-offset: -2px; }
+#zoomPreview { width: min(1100px,94vw); }
+#zoomPreview img { object-fit: contain; width: 100%; height: 72vh; margin-top: 8px; }
+#cacheMeter { width: 100%; height: 6px; accent-color: var(--primary); margin-bottom: 8px; }
+.shortcuts p { display: flex; flex-wrap: wrap; justify-content: space-between; align-items:center; }
+kbd { font: inherit; color: var(--secondaryText); background: var(--soft); border: 1px solid var(--edge); padding: 2px 8px; border-radius: 5px; }
