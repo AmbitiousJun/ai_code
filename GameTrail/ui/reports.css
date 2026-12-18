@@ -1,0 +1,50 @@
+#reportsView { font-variant-numeric: tabular-nums; }
+.report-bar, .report-tabs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.report-bar { margin-bottom: 16px; }
+.report-bar input[type="search"] { width: min(100%, 260px); }
+.report-bar select { width: auto; max-width: 180px; }
+.report-bar strong { margin-right: auto; }
+.report-tabs button.secondary {
+  border-color: transparent;
+  background: transparent;
+  color: var(--summary);
+  font-size: 13px;
+  padding: 6px 12px;
+}
+.report-tabs button.secondary[aria-pressed="true"], .report-tabs button.secondary:hover {
+  background: var(--selected);
+  color: var(--primary);
+}
+#reportTools:not([hidden]) { min-height: 34px; }
+#deleteReports:disabled { visibility: hidden; }
+#history .historyRow { padding: 6px 14px; margin: 5px 0; }
+#history .historyRow:hover { border-color: var(--primary); }
+#history .historyRow button {
+  display: grid;
+  grid-template-columns: minmax(156px, 2fr) repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  font-size: 13px;
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+#history [data-state="complete"] { color: var(--good); }
+#history [data-state="partial"] { color: var(--warn); }
+#history [data-state="failed"] { color: var(--bad); }
+#report .report-tabs { border-bottom: 1px solid var(--edge); padding-bottom: 12px; margin-bottom: 12px; }
+.report-item { padding: 12px 0; border-top: 1px solid var(--edge); line-height: 1.8; }
+.report-item button { font-size: 12px; min-height: 26px; padding: 3px 8px; margin: 4px; white-space: normal; }
+.report-item div { color: var(--summary); }
+.report-item a { overflow-wrap: anywhere; }
+#reportImage { width: fit-content; max-width: 94vw; padding: 16px; }
+#reportImage .report-bar { justify-content: flex-end; }
+#reportImage img { display: block; max-width: 86vw; max-height: 75vh; }
+@media (max-width: 900px) {
+  #history .historyRow button { grid-template-columns: 1fr 1fr 1fr; }
+  #history .historyRow button span:first-child { grid-column: span 2; }
+}

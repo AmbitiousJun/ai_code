@@ -50,6 +50,8 @@ function isStopping(job = latestJob) {
 }
 function renderStop(job) {
   const stopping = isStopping(job);
+  $("start").hidden = job?.status === "running";
+  $("stop").hidden = !$("start").hidden;
   $("stop").disabled = job?.status !== "running" || stopping;
   $("stop").setAttribute("aria-busy", String(!!stopping));
   $("stop").querySelector(".button-spinner").hidden = !stopping;
@@ -298,15 +300,14 @@ function setupStartDialog() {
   });
 }
 async function estimate() {
-  $("replayConcurrency").placeholder = "自动（" + selected().length + "）";
   const n = ++estimateId;
+  refreshConfigFields();
   try {
-    const { total } = await api("/api/plan", config());
-    if (n === estimateId)
-      $("estimate").textContent =
-        "预计运行 " + total + " 次（含录入或发现阶段）";
+    const settings = config();
+    const plan = await api("/api/plan", settings);
+    if (n === estimateId) renderPlan(settings, plan);
   } catch (e) {
-    if (n === estimateId) $("estimate").textContent = e.message;
+    if (n === estimateId) renderPlan(null, null, e.message);
   }
 }
 function color(e) {
@@ -374,98 +375,7 @@ function render() {
 }
 let viewedReport = "";
 async function report(id) {
-  viewedReport = id;
-  const root = "/reports/" + id + "/",
-    j = await api(root + "report.json"),
-    box = $("report");
-  if (viewedReport !== id) return;
-  box.replaceChildren();
-  if (j.status === "failed") box.append(create("p", "任务失败 · " + (j.error || "共享 WebKit 预热失败")));
-  const links = [
-    ["完整 JSON", "report.json"],
-    ["逐请求日志", "events.ndjson"],
-  ];
-  for (const [label, file] of links) {
-    const a = create("a", label);
-    a.href = root + file;
-    a.download = file;
-    box.append(a, "　");
-  }
-  box.append(
-    create(
-      "p",
-      "GET 200 去重资源 " +
-        j.resources.length +
-        " 个 · 异常请求 " +
-        j.errors +
-        " 次",
-    ),
-  );
-  for (const group of j.pathGroups || []) {
-    const detail = create("details");
-    detail.append(
-      create(
-        "summary",
-        (j.primaryVariable || "环境") +
-          "=" +
-          group.value +
-          " · " +
-          group.paths.length +
-          " 条探索记录",
-      ),
-    );
-    for (const p of group.paths) {
-      const legacy = p.status
-        ? p.status === "valid"
-          ? "有效 · "
-          : "无效 · "
-        : "";
-      detail.append(
-        create("div", legacy + p.steps.map((s) => s.name).join(" → ")),
-      );
-    }
-    box.append(detail);
-  }
-  for (const r of j.runs) {
-    const p = create(
-      "p",
-      "#" +
-        r.run +
-        " " +
-        [r.phase, r.label].filter(Boolean).join(" · ") +
-        " · " +
-        r.status +
-        " · " +
-        (r.error ||
-          (r.replayedPaths === undefined
-            ? "探索点击 " + r.clicks
-            : "成功试播或重放 " + r.replayedPaths + " 条") +
-            " / 子页面导航 " +
-            r.frames),
-    );
-    if (r.screenshot) {
-      const a = create("a", " 截图");
-      a.href = root + r.screenshot;
-      a.target = "_blank";
-      p.append(a);
-    }
-    for (const d of r.diagnostics || []) {
-      const a = create("a", " 匹配诊断图");
-      a.href = root + d.file;
-      a.target = "_blank";
-      a.title = d.message;
-      p.append(a);
-    }
-    box.append(p);
-  }
-  const list = create("details");
-  list.append(create("summary", "成功资源清单（" + j.resources.length + "）"));
-  for (const s of j.resources) {
-    const item = create("div", s.sources.join(", ") + " · ");
-    item.append(resourceLink(s.url));
-    list.append(item);
-  }
-  box.append(list);
+  await reportBrowser.open(id);
 }
 function reportBoxes() {
   return [...$("history").querySelectorAll("input:checked")];
@@ -557,43 +467,12 @@ function setupDeleteDialog() {
   };
 }
 async function history() {
-  const ids = await api("/api/history");
-  const checked = new Set(reportBoxes().map((box) => box.value));
-  if (viewedReport && !ids.includes(viewedReport)) {
-    viewedReport = "";
-    $("report").replaceChildren();
-  }
-  $("history").replaceChildren();
-  for (const id of ids) {
-    const iso = id.replace(
-      /T(\d{2})-(\d{2})-(\d{2})-(\d{3})Z$/,
-      "T$1:$2:$3.$4Z",
-    );
-    const date = new Date(iso);
-    const label = Number.isNaN(date.getTime())
-      ? id
-      : date.toLocaleString("zh-CN", {
-          timeZone: "Asia/Shanghai",
-          hour12: false,
-        }) + " 北京时间";
-    const b = create("button", label);
-    b.className = "secondary";
-    b.onclick = () => report(id).catch(show);
-    const row = create("div"),
-      box = create("input");
-    row.className = "historyRow";
-    box.type = "checkbox";
-    box.setAttribute("aria-label", "选择 " + label);
-    box.value = id;
-    box.checked = checked.has(id);
-    row.append(box, b);
-    $("history").append(row);
-  }
-  $("reportTools").hidden = !ids.length;
-  updateSelection();
-  $("reportCount").textContent = ids.length;
-  $("reportEmpty").hidden = ids.length > 0;
-  return ids;
+  const rows = await api("/api/history/summary").catch(async () =>
+    (await api("/api/history")).map((id) => ({ id })),
+  );
+  reportBrowser.list(rows);
+  renderRecentReports(rows);
+  return rows.map((r) => r.id);
 }
 let lastShownError = "";
 let connectionError = "";
@@ -625,8 +504,9 @@ async function refreshFrame(card, key) {
     img.src = url;
     await img.decode();
     if (card.controller.signal.aborted) return;
-    card.time = Number(response.headers.get("X-Frame-Time"));
+    card.time = Number(response.headers.get("X-Frame-Time")) || Date.now();
     card.frame.replaceChildren(img);
+    if (zoomCard === card) $("zoomPreview").querySelector("img").src = url;
     if (card.url) URL.revokeObjectURL(card.url);
     card.url = url;
     url = null;
@@ -670,21 +550,15 @@ function updatePreview(job) {
           next: 0,
         };
         previewCards.set(key, card);
+        enableZoom(card);
       }
-      if (card.time)
-        card.caption.textContent =
-          "#" +
-          instance.run +
-          " · " +
-          instance.title +
-          " · 画面距今 " +
-          Math.max(0, Math.floor((Date.now() - card.time) / 1000)) +
-          " 秒";
+      describeInstance(card, instance);
       if (!card.busy && Date.now() >= card.next) refreshFrame(card, key);
     }
   }
   for (const [key, card] of previewCards) {
     if (live.has(key)) continue;
+    if (zoomCard === card) $("zoomPreview").close();
     card.controller.abort();
     if (card.url) URL.revokeObjectURL(card.url);
     card.el.remove();
@@ -821,6 +695,9 @@ async function importReplay(file) {
     if (!response.ok) throw Error(result.error);
     applyReplaySettings(result.settings);
     await estimate();
+    $("replaySearch").value = "";
+    $("replayFilter").value = "all";
+    $("replayFilter").dispatchEvent(new Event("change"));
     await refreshReplays(latestJob);
     $("importStatus").textContent = "已导入「" + result.name + "」，运行配置已载入工作台。";
     $("importStatus").hidden = false;
@@ -948,93 +825,197 @@ async function editRerun(task) {
   dialog.showModal();
 }
 const replayBoxes = () => [...$("replays").querySelectorAll("input:enabled")];
+let recentReplays = [];
+let replayRequest = 0;
 function replaySelection() {
   const boxes = replayBoxes(),
     count = boxes.filter((box) => box.checked).length;
+  $("allReplays").disabled = !boxes.length;
   $("allReplays").checked = count > 0 && count === boxes.length;
   $("allReplays").indeterminate = count > 0 && count < boxes.length;
-  $("deleteReplays").disabled = !count;
+  $("deleteReplays").disabled = $("deleteReplays").hidden = !count;
+  $("deleteReplays").textContent = "删除所选任务（" + count + "）";
 }
+
+async function continueReplay(task) {
+  const settings = replaySettings(await api("/api/replays/config?id=" + encodeURIComponent(task.id)));
+  await api("/api/replays/start", {
+    id: task.id,
+    mode: "continue",
+    replayConcurrency: settings.replayConcurrency,
+  });
+  applyReplaySettings(settings);
+  void estimate();
+  replayViewKey = "";
+  window.gameTrailShowView("workspace");
+}
+
+function renameReplay(task) {
+  const dialog = $("renameReplayDialog"), input = $("renameReplayName"),
+    save = $("renameReplaySave"), cancel = $("renameReplayCancel"),
+    error = $("renameReplayError");
+  input.value = task.name;
+  error.hidden = true;
+  cancel.onclick = () => dialog.close();
+  dialog.oncancel = event => { if (save.disabled) event.preventDefault(); };
+  $("renameReplayForm").onsubmit = async event => {
+    event.preventDefault();
+    if (save.disabled) return;
+    save.disabled = cancel.disabled = input.disabled = true;
+    error.hidden = true;
+    try {
+      await api("/api/replays/rename", { id: task.id, name: input.value.trim() });
+      dialog.close();
+      replayViewKey = "";
+      await refreshReplays(latestJob).catch(show);
+    } catch (e) {
+      error.textContent = e.message;
+      error.hidden = false;
+    } finally {
+      save.disabled = cancel.disabled = input.disabled = false;
+      if (dialog.open) input.focus();
+    }
+  };
+  dialog.showModal();
+  input.select();
+}
+
+let replayAnchor;
+function closeReplayMenu() {
+  if (!replayAnchor) return;
+  replayAnchor.setAttribute("aria-expanded", "false");
+  replayAnchor = null;
+  $("replayMenu").hidden = true;
+}
+
+function toggleReplayMenu(anchor, task, running, locked) {
+  const menu = $("replayMenu"), wasOpen = replayAnchor === anchor;
+  closeReplayMenu();
+  if (wasOpen) return;
+  replayAnchor = anchor;
+  anchor.setAttribute("aria-expanded", "true");
+  menu.replaceChildren();
+  function action(label, disabled, handler) {
+    const button = create("button", label);
+    button.className = "secondary";
+    button.disabled = disabled;
+    button.onclick = async () => {
+      closeReplayMenu();
+      anchor.focus({preventScroll: true});
+      try { await handler(); } catch (e) { show(e); }
+    };
+    menu.append(button);
+    return button;
+  }
+  action("载入配置", running, async () => {
+    applyReplaySettings(await api("/api/replays/config?id=" + encodeURIComponent(task.id)));
+    if ($("workspaceView").classList.contains("config-collapsed")) $("toggleConfig").click();
+    window.gameTrailShowView("workspace");
+    await estimate();
+  });
+  if (task.rowIndex < task.total) action("全量重跑", running, () => editRerun(task));
+  action("导出 .gt", locked, () => exportReplay(task));
+  action("重命名", false, () => renameReplay(task));
+  action("删除任务", locked, () => {
+    openDeleteDialog("重放任务", 1, "将删除「" + task.name + "」的路径和重放进度。历史报告会保留。此操作无法撤销。", async () => {
+      await api("/api/replays/delete", { ids: [task.id] });
+      replayViewKey = "";
+      await refreshReplays(latestJob).catch(show);
+    });
+  }).classList.add("replayDelete");
+  const rect = anchor.getBoundingClientRect();
+  menu.hidden = false;
+  menu.style.left = Math.max(8, rect.right - menu.offsetWidth) + "px";
+  menu.style.top = (rect.bottom + menu.offsetHeight + 12 < innerHeight
+    ? rect.bottom + 4 : Math.max(8, rect.top - menu.offsetHeight - 4)) + "px";
+  menu.querySelector("button:enabled").focus({preventScroll: true});
+}
+
+for (const type of ["pointerdown", "focusin"]) {
+  document.addEventListener(type, event => {
+    if (replayAnchor && !replayAnchor.contains(event.target) && !$("replayMenu").contains(event.target))
+      closeReplayMenu();
+  });
+}
+$("replayMenu").onkeydown = event => {
+  if (event.key === "Escape") {
+    replayAnchor?.focus();
+    closeReplayMenu();
+  }
+};
+window.addEventListener("resize", closeReplayMenu);
+$("replaysView").addEventListener("scroll", closeReplayMenu);
+
 async function refreshReplays(job) {
+  const request = ++replayRequest;
   const tasks = await api("/api/replays");
-  const checked = new Set(
-    replayBoxes()
-      .filter((box) => box.checked)
-      .map((box) => box.value),
+  if (request !== replayRequest) return;
+  recentReplays = tasks;
+  renderRecentTasks();
+  renderReplays(job);
+}
+
+function renderReplays(job) {
+  closeReplayMenu();
+  const checked = new Set(replayBoxes().filter(box => box.checked).map(box => box.value));
+  const query = $("replaySearch").value.trim().toLowerCase();
+  const state = $("replayFilter").value;
+  const tasks = recentReplays.filter(task =>
+    task.name.toLowerCase().includes(query) &&
+    (state === "all" || (state === "done") === (task.rowIndex === task.total))
   );
   const list = $("replays");
   list.replaceChildren();
-  $("replayTools").hidden = !tasks.length;
-  $("replayCount").textContent = tasks.length;
-  $("replayEmpty").hidden = tasks.length > 0;
+  $("replayTools").hidden = !recentReplays.length;
+  $("replayCount").textContent = tasks.length === recentReplays.length
+    ? tasks.length : tasks.length + " / " + recentReplays.length;
+  $("replayEmpty").hidden = recentReplays.length > 0;
+  $("replayNoMatch").hidden = !recentReplays.length || tasks.length > 0;
+  const running = job?.status === "running";
   for (const task of tasks) {
-    const row = create("div"),
-      box = create("input");
+    const row = create("div"), box = create("input");
     row.className = "historyRow replayRow";
     box.type = "checkbox";
     box.value = task.id;
     box.setAttribute("aria-label", "选择 " + task.name);
-    const running = job?.status === "running";
     box.disabled = running && job.replayId === task.id;
     box.checked = !box.disabled && checked.has(task.id);
-    const progress =
-      task.rowIndex === task.total
-        ? "已全部重放"
-        : "下次从环境 " +
-          (task.rowIndex + 1) +
-          " / " +
-          task.total +
-          " 的路径 " +
-          (task.pathIndex + 1) +
-          " 开始";
+
+    const done = task.rowIndex === task.total;
     const summary = create("span", task.name);
-    summary.append(create("small", progress));
-    row.append(box, summary);
-    function button(label, disabled, action) {
-      const el = create("button", label);
-      el.className = "secondary";
-      el.disabled = disabled;
-      el.onclick = () => action().catch(show);
-      row.append(el);
-    }
-    for (const [mode, label] of [
-      ["continue", "继续重放"],
-      ["all", "全量重跑"],
-    ]) {
-      button(
-        label,
-        running || (mode === "continue" && task.rowIndex === task.total),
-        async () => {
-          if (mode === "all") return editRerun(task);
-          const settings = replaySettings(await api("/api/replays/config?id=" + encodeURIComponent(task.id)));
-          await api("/api/replays/start", {
-            id: task.id,
-            mode,
-            replayConcurrency: settings.replayConcurrency,
-          });
-          applyReplaySettings(settings);
-          void estimate();
-          replayViewKey = "";
-          window.gameTrailShowView("workspace");
-        },
-      );
-    }
-    button("载入配置", running, async () => {
-      applyReplaySettings(await api("/api/replays/config?id=" + encodeURIComponent(task.id)));
-      if ($("workspaceView").classList.contains("config-collapsed")) $("toggleConfig").click();
-      window.gameTrailShowView("workspace");
-      await estimate();
-    });
-    button("导出 .gt", box.disabled, () => exportReplay(task));
-    button("重命名", false, async () => {
-      const name = prompt("重放任务名称", task.name);
-      if (name !== null)
-        await api("/api/replays/rename", { id: task.id, name });
-    });
+    const details = done ? "已全部重放" :
+      "下次从环境 " + (task.rowIndex + 1) + " / " + task.total + " 的路径 " + (task.pathIndex + 1) + " 开始";
+    const time = task.createdAt ? new Date(task.createdAt).toLocaleString("zh-CN", {
+      timeZone: "Asia/Shanghai", hour12: false,
+    }) + " · " : "";
+    summary.append(create("small", time + details));
+    const progress = create("progress");
+    progress.max = task.total;
+    progress.value = task.rowIndex;
+    progress.title = "连续完成 " + task.rowIndex + " / " + task.total + " 个环境";
+    progress.setAttribute("aria-label", progress.title);
+    const primary = create("button", done ? "全量重跑" : "继续重放");
+    primary.className = "secondary";
+    primary.disabled = running;
+    primary.onclick = () => (done ? editRerun(task) : continueReplay(task)).catch(show);
+    const more = create("button", "⋯");
+    more.className = "secondary replayMore";
+    more.setAttribute("aria-label", "更多操作，" + task.name);
+    more.setAttribute("aria-expanded", "false");
+    more.setAttribute("aria-controls", "replayMenu");
+    more.onclick = () => toggleReplayMenu(more, task, running, box.disabled);
+    row.append(box, summary, progress, primary, more);
     list.append(row);
   }
   replaySelection();
 }
+$("replaySearch").oninput = $("replayFilter").onchange = () => renderReplays(latestJob);
+$("resetReplayFilter").onclick = () => {
+  $("replaySearch").value = "";
+  $("replayFilter").value = "all";
+  $("replayFilter").dispatchEvent(new Event("change"));
+  $("replaySearch").focus();
+};
 let cacheReady = false;
 let cacheBusy = false;
 let cacheRevision = 0;
@@ -1050,6 +1031,8 @@ function renderCache(c) {
     " GiB · " +
     c.entries +
     " 个文件";
+  $("cacheMeter").max = c.cap || 1;
+  $("cacheMeter").value = c.bytes;
   if ($("usage").textContent !== usage) $("usage").textContent = usage;
   if (!cacheReady) {
     $("cap").value = c.cap / 1073741824;
@@ -1083,6 +1066,7 @@ async function updateCache(button, label, data) {
   error.textContent = "";
   try {
     await mutateCache(data);
+    feedback(data.clear ? "缓存已清空" : "缓存容量已保存");
   } catch (e) {
     error.hidden = false;
     error.textContent = e.message;
@@ -1111,6 +1095,7 @@ async function poll() {
       connectionError = "";
     }
     $("connectionStatus").textContent = "本地服务已连接";
+    document.querySelector(".connection-dot").title = "本地服务已连接";
     document.documentElement.dataset.connection = "online";
     if (!cacheBusy && revision === cacheRevision) renderCache(c);
     const key = replayRevision + "/" + (j?.status ?? "");
@@ -1124,8 +1109,14 @@ async function poll() {
     if (j) {
       if (currentId !== j.id) {
         currentId = j.id;
+        showPlan = false;
         seq = 0;
         recent = [];
+        lastStatus = "";
+        $("filter").value = "";
+        $("filter").dispatchEvent(new Event("change"));
+        $("openResult").hidden = true;
+        document.querySelector(".monitor").scrollTop = 0;
       }
       if (j.events.length) {
         seq = j.events.at(-1).seq;
@@ -1133,19 +1124,10 @@ async function poll() {
         recent = recent.slice(-1500);
         render();
       }
-      $("done").textContent = (j.attempted ?? j.done) + " / " + j.total;
-      $("completed").textContent = "已完成 " + j.done + "（含重试结束）";
-      $("retryPending").textContent = (j.retryPending ?? 0) + (j.retrying ?? 0);
-      $("retrying").textContent = "正在重试 " + (j.retrying ?? 0);
-      $("success").textContent = j.success;
-      $("errors").textContent = j.errors;
-      $("hits").textContent = j.cacheHits;
-      $("active").textContent = ({ releasing: "内存保护：正在释放浏览器资源", waiting: "内存保护：等待系统内存恢复，将自动继续", warming: "内存已恢复：正在重新预热浏览器" })[j.resourcePause] || j.active || (j.status === "running" ? "任务运行中" : "本次运行已结束");
-      $("paths").textContent = j.paths
-        ? j.paths.groupLabel +
-          " · " +
-          j.paths.phaseLabel +
-          " · 已记录 " +
+      renderRunSummary(j);
+      $("active").textContent = j.error || ({ releasing: "内存保护：正在释放浏览器资源", waiting: "内存保护：等待系统内存恢复，将自动继续", warming: "内存已恢复：正在重新预热浏览器" })[j.resourcePause] || j.active || (j.status === "running" ? "任务运行中" : "本次运行已结束");
+      $("paths").textContent = j.paths?.count
+        ? "已记录 " +
           j.paths.count +
           " 条路径" +
           (j.paths.activity ? " · " + j.paths.activity : "")
@@ -1158,6 +1140,7 @@ async function poll() {
         failed: "失败",
       }[j.status];
       if (isStopping(j)) $("status").textContent = "正在停止…";
+      if (!$("readyPanel").hidden) $("status").textContent = "待启动";
       $("progress").max = j.total;
       $("progress").value = j.done;
       const track = $("progress").parentElement;
@@ -1167,13 +1150,13 @@ async function poll() {
       );
       track.classList.toggle("running", j.status === "running");
       if (j.status !== lastStatus && j.status !== "running") {
-        const ids = await history();
-        if (ids.includes(j.id)) await report(j.id);
+        await history();
       }
       lastStatus = j.status;
     }
   } catch (e) {
     $("connectionStatus").textContent = "本地服务连接中断";
+    document.querySelector(".connection-dot").title = "本地服务连接中断";
     document.documentElement.dataset.connection = "offline";
     connectionError = e.message;
     show(e);
@@ -1308,6 +1291,7 @@ function themedSelect(select) {
 }
 
 async function init() {
+  setupWorkspace();
   setupDeleteDialog();
   setupStartDialog();
   $("concurrencyForm").onsubmit = applyConcurrency;
@@ -1338,6 +1322,7 @@ async function init() {
     }
     try {
       await api("/api/theme", { theme });
+      feedback("主题已保存");
     } catch (error) {
       show(error);
     }

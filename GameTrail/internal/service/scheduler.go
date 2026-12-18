@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -92,7 +93,7 @@ func (s *Service) start(cfg M, saved *replayTask, full bool, rerecord []any) (st
 		}
 		concurrency = float64(len(devices))
 	}
-	job := M{"id": id, "status": "running", "total": len(rows), "done": 0, "attempted": 0, "retryPending": 0, "retrying": 0, "replayConcurrency": concurrency, "activeInstances": 0, "stopping": false, "active": "", "events": []any{}, "seq": 0, "runs": []any{}, "success": 0, "errors": 0, "cacheHits": 0, "instances": []any{}}
+	job := M{"id": id, "started": time.Now().UnixMilli(), "status": "running", "total": len(rows), "done": 0, "attempted": 0, "retryPending": 0, "retrying": 0, "replayConcurrency": concurrency, "activeInstances": 0, "stopping": false, "active": "", "events": []any{}, "seq": 0, "runs": []any{}, "success": 0, "errors": 0, "cacheHits": 0, "instances": []any{}}
 	if saved != nil {
 		job["replayId"] = saved.ID
 		s.revision++
@@ -118,6 +119,7 @@ func (s *Service) runJob(ctx context.Context, cancel context.CancelFunc, job, cf
 		_ = s.closeWebKitHost(false)
 		s.mu.Lock()
 		job["status"] = "partial"
+		job["ended"] = time.Now().UnixMilli()
 		job["error"] = e.Error()
 		s.mu.Unlock()
 		return
@@ -165,6 +167,9 @@ func (s *Service) runJob(ctx context.Context, cancel context.CancelFunc, job, cf
 		job["events"] = events
 		if ev["kind"] == "failed" || num(ev["status"]) >= 400 {
 			job["errors"] = num(job["errors"]) + 1
+			if instance := active[int(num(ev["run"]))]; instance != nil {
+				instance["hasErrors"] = true
+			}
 		}
 		if ev["source"] == "cache" {
 			job["cacheHits"] = num(job["cacheHits"]) + 1
@@ -279,6 +284,18 @@ func (s *Service) runJob(ctx context.Context, cancel context.CancelFunc, job, cf
 			}
 			ev = copyEvent
 			ev["run"] = run
+			if ev["kind"] == "stepProgress" {
+				s.mu.Lock()
+				paths["step"], paths["steps"] = ev["step"], ev["steps"]
+				s.mu.Unlock()
+				return
+			}
+			if ev["pathNumber"] != nil {
+				s.mu.Lock()
+				paths["number"] = ev["pathNumber"]
+				delete(paths, "step")
+				s.mu.Unlock()
+			}
 			if ev["kind"] == "warning" && ev["code"] != "PAGE_WAIT_TIMEOUT" && ev["code"] != "REPLAY_TARGET_UNAVAILABLE" || ev["kind"] == "failed" || num(ev["status"]) >= 400 {
 				issues++
 			}
@@ -288,7 +305,7 @@ func (s *Service) runJob(ctx context.Context, cancel context.CancelFunc, job, cf
 			record(ev)
 		}
 		s.mu.Lock()
-		active[run] = M{"run": run, "title": title, "paths": paths}
+		active[run] = M{"run": run, "attempt": state.attempts, "title": title, "paths": paths}
 		syncActive()
 		s.mu.Unlock()
 		defer func() {
@@ -556,7 +573,8 @@ func (s *Service) runJob(ctx context.Context, cancel context.CancelFunc, job, cf
 	for k, v := range groups {
 		pathGroups = append(pathGroups, M{"value": k, "paths": v})
 	}
-	report := M{"id": job["id"], "replayId": job["replayId"], "status": status, "total": job["total"], "done": job["done"], "runs": runs, "primaryVariable": rows[0]["primary"], "pathGroups": pathGroups, "errors": job["errors"], "resources": resourceList}
+	job["ended"] = time.Now().UnixMilli()
+	report := M{"started": job["started"], "ended": job["ended"], "id": job["id"], "replayId": job["replayId"], "status": status, "total": job["total"], "done": job["done"], "runs": runs, "primaryVariable": rows[0]["primary"], "pathGroups": pathGroups, "errors": job["errors"], "resources": resourceList}
 	recovery.mu.Lock()
 	recoveryErr := recovery.err
 	recovery.mu.Unlock()
@@ -581,6 +599,17 @@ func (s *Service) runJob(ctx context.Context, cancel context.CancelFunc, job, cf
 		if err != nil {
 			_ = os.Remove(tmp.Name())
 		}
+	}
+	if err == nil {
+		// List views never need to load full paths, screenshots or resource arrays.
+		summary := M{}
+		if entry, parseErr := url.Parse(str(rows[0]["url"])); parseErr == nil {
+			summary["host"] = entry.Hostname()
+		}
+		for _, key := range []string{"id", "status", "errors", "total", "done", "started", "ended"} {
+			summary[key] = report[key]
+		}
+		_ = os.WriteFile(filepath.Join(dir, "summary.json"), []byte(encode(summary)), 0600)
 	}
 	s.mu.Lock()
 	job["status"] = status

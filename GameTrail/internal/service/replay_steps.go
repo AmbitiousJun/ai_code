@@ -109,6 +109,7 @@ func (r *replayMachine) run(ctx context.Context, path M) error {
 	defer r.call(ctx, "replay-end", nil)
 	steps := arr(path["steps"])
 	for i, value := range steps {
+		r.emit(M{"kind": "stepProgress", "step": i + 1, "steps": len(steps)})
 		step := obj(value)
 		template := obj(step["pixels"])
 		pixel := step["pixels"] != nil

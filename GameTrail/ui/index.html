@@ -5,12 +5,14 @@
     content="width=device-width,initial-scale=1"
   /><title>GameTrail · 游戏资源预热</title
   ><link rel="stylesheet" href="/style.css" />
+  <link rel="stylesheet" href="/reports.css" />
+  <link rel="stylesheet" href="/replays.css" />
   <script src="/theme.js"></script>
   <header class="app-titlebar">
     <div class="brand" data-window-drag>
       <b>↗</b> GameTrail <small id="version"></small>
     </div>
-    <div class="titlebar-space" data-window-drag>资源预热工作台</div>
+    <div class="titlebar-space" data-window-drag></div>
     <div class="window-controls" hidden aria-label="窗口控制">
       <button type="button" data-window-action="minimize" aria-label="最小化">
         <svg viewBox="0 0 16 16"><path d="M3 8h10" /></svg></button
@@ -54,45 +56,37 @@
       <aside class="configuration" id="configuration">
         <div class="config-heading">
           <h2>任务配置</h2>
-          <small>入口与运行环境</small>
+          <button type="button" class="secondary" id="helpConfig">填写示例</button>
+
         </div>
         <form id="form">
           <div class="config-fields">
-            <label
-              >入口地址模板 <small>请将示例地址替换为实际入口</small
-              ><textarea required id="template" rows="3"></textarea></label
-            ><label
-              >模板变量
-              <small
-                >每行一个变量，多个值用逗号分隔。按填写顺序展开；并发回放优先分配不同主隔离变量。</small
-              ><textarea id="variables" rows="3"></textarea>
+            <label>入口地址模板<textarea required id="template" rows="2"></textarea></label>
+            <label>模板变量 <small>每行一个变量，多个值用逗号分隔</small>
+              <textarea id="variables" rows="2" spellcheck="false"></textarea>
             </label>
-            <label
-              >主隔离变量<input
-                id="primaryVariable"
-                placeholder="例如 gameId"
-              />
-              <small
-                >手动模式先完成各组录入，再回放所有组合。留空时各环境独立探索。</small
-              ></label
-            >
+            <label class="fieldRow" title="按该变量分组录入，回放时优先并发不同组。留空则各环境独立探索。">主隔离变量
+              <input id="primaryVariable" list="variableNames" placeholder="不分组" autocomplete="off" />
+            </label>
+            <datalist id="variableNames"></datalist>
             <fieldset>
-              <legend>浏览环境</legend>
+              <legend>浏览环境 <small id="deviceCount"></small></legend>
               <div id="devices"></div>
-              <label
-                >并发实例数<input
-                  type="number"
-                  min="1"
-                  step="1"
-                  id="replayConcurrency"
-                />
-                <small
-                  >适用于资源加载和路径重放。留空时使用任务勾选的浏览环境数。</small
-                ></label
-              >
+              <label class="fieldRow">并发实例数<input type="number" min="1" step="1" id="replayConcurrency" /></label>
             </fieldset>
+            <label class="check"
+              ><input id="explore" type="checkbox" />探索与重放</label
+            >
+            <div class="modeField">
+              <label for="exploreMode-trigger">探索方式</label
+              ><select id="exploreMode">
+                <option value="manual">手动录入并批量重放</option>
+                <option value="source">分析源码并调用 iframe 函数</option>
+                <option value="buttons">按按钮深度优先探索</option>
+              </select>
+            </div>
             <details>
-              <summary>自定义机型与探索参数</summary>
+              <summary>高级参数 · 自定义机型与等待时间</summary>
               <label
                 >自定义机型 JSON 数组<textarea
                   id="custom"
@@ -136,22 +130,11 @@
                   max="40"
               /></label>
             </details>
-            <label class="check"
-              ><input id="explore" type="checkbox" />开启探索与重放</label
-            >
-            <div class="modeField">
-              <label for="exploreMode-trigger">探索方式</label
-              ><select id="exploreMode">
-                <option value="manual">手动录入特殊路径，再批量重放</option>
-                <option value="source">分析源码，直接调用 iframe 函数</option>
-                <option value="buttons">按按钮深度优先探索</option>
-              </select>
-            </div>
           </div>
           <div class="config-actions">
             <p id="estimate"></p>
             <button id="start">启动任务</button>
-            <button type="button" class="secondary" id="stop" disabled>
+            <button type="button" class="secondary" id="stop" hidden disabled>
               <span class="button-spinner" aria-hidden="true" hidden></span><span id="stopLabel">停止</span>
             </button>
             <p id="err" role="alert"></p>
@@ -161,7 +144,6 @@
       <section class="monitor">
         <div class="sectiontitle">
           <div>
-            <p class="eyebrow">WORKSPACE</p>
             <h1 tabindex="-1">运行监控</h1>
           </div>
           <button
@@ -173,36 +155,28 @@
           >
             <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M9 4v16" /><path class="sidebar-arrow" d="m15 9-3 3 3 3" /></svg><span>收起配置</span>
           </button>
+          <button id="switchPanel" class="secondary" hidden>运行计划</button>
           <span id="status">待启动</span>
         </div>
-        <div class="metrics">
-          <article>
-            <small title="首次执行已结束的环境；等待重试也计入，同一环境的重试不会重复累计。">已运行环境</small><strong id="done">0 / 0</strong><small id="completed" title="成功或耗尽重试后结束的环境；进度条按此计算。">已完成 0</small>
-          </article>
-          <article>
-            <small>待重试环境</small><strong id="retryPending">0</strong><small id="retrying">正在重试 0</small>
-          </article>
-          <article>
-            <small>GET 200 资源</small><strong id="success">0</strong>
-          </article>
-          <article>
-            <small>缓存命中次数</small><strong id="hits">0</strong>
-          </article>
-          <article>
-            <small>请求异常次数</small><strong id="errors">0</strong>
-          </article>
+        <div id="readyPanel">
+          <section class="planCard">
+            <div class="planTop"><h2>本次运行计划</h2><span id="planMode"></span></div>
+            <p id="planSize"></p>
+            <p id="planBreakdown"></p>
+            <p id="planNote"></p>
+          </section>
+          <section class="recentBlock">
+            <div class="planTop"><h2>重放任务</h2><button class="textAction" data-go="replays">查看全部 →</button></div>
+            <div id="recentTasks"></div>
+          </section>
+          <section class="recentBlock">
+            <div class="planTop"><h2>最近报告</h2><button class="textAction" data-go="reports">查看全部 →</button></div>
+            <div id="recentReports"></div>
+          </section>
         </div>
-        <section class="live-concurrency" aria-label="实时并发控制">
-          <div class="concurrency-caption"><strong>实时并发</strong><small id="concurrencyState" role="status">运行 0 / 目标 —</small></div>
-          <form id="concurrencyForm" class="concurrency-stepper">
-            <button type="button" class="secondary" id="concurrencyMinus" aria-label="减少并发实例" disabled>−</button>
-            <input type="number" min="1" step="1" required id="liveConcurrency" aria-label="实时并发实例数" aria-describedby="concurrencyHint concurrencyError" disabled />
-            <button type="button" class="secondary" id="concurrencyPlus" aria-label="增加并发实例" disabled>+</button>
-            <button type="submit" class="secondary" id="concurrencyApply" disabled>应用</button>
-          </form>
-          <small id="concurrencyHint">任务运行时可调整；减少后等待当前环境结束。</small>
-          <small id="concurrencyError" role="alert" hidden></small>
-        </section>
+        <div id="runPanel" hidden>
+          <section class="runSummary">
+            <div class="planTop"><h2>已完成 <strong id="completed"></strong></h2><span id="elapsed"></span><strong id="percent"></strong></div>
         <div class="progressTrack">
           <progress
             id="progress"
@@ -212,6 +186,29 @@
           ></progress
           ><span aria-hidden="true"></span>
         </div>
+            <div class="runCounts">
+              <span title="含首次执行已结束、正在等待重试的环境">首次执行结束 <b id="done"></b></span>
+              <span>待重试（含进行中） <b id="retryPending"></b></span>
+              <span id="retrying"></span>
+              <button class="textAction" id="openResult" hidden>查看报告 →</button>
+            </div>
+          </section>
+          <div class="metrics">
+            <article><small>GET 200 资源</small><strong id="success">0</strong></article>
+            <article><small>缓存命中次数</small><strong id="hits">0</strong></article>
+            <article><button id="showErrors" title="筛选时间线中的异常事件"><small>请求异常次数 ↘</small><strong id="errors">0</strong></button></article>
+          </div>
+        <section class="live-concurrency" id="livePanel" aria-label="实时并发控制">
+          <div class="concurrency-caption"><strong title="降低并发后，当前环境结束时生效">实时并发</strong><small id="concurrencyState" role="status">运行 0 / 目标 —</small></div>
+          <form id="concurrencyForm" class="concurrency-stepper">
+            <button type="button" class="secondary" id="concurrencyMinus" aria-label="减少并发实例" disabled>−</button>
+            <input type="number" min="1" step="1" required id="liveConcurrency" aria-label="实时并发实例数" aria-describedby="concurrencyHint concurrencyError" disabled />
+            <button type="button" class="secondary" id="concurrencyPlus" aria-label="增加并发实例" disabled>+</button>
+            <button type="submit" class="secondary" id="concurrencyApply" disabled>应用</button>
+          </form>
+          <small hidden id="concurrencyHint">任务运行时可调整；减少后等待当前环境结束。</small>
+          <small id="concurrencyError" role="alert" hidden></small>
+        </section>
         <p id="active">等待任务启动</p>
         <p id="paths"></p>
         <section id="manual" hidden aria-label="手动路径录入">
@@ -219,10 +216,15 @@
         </section>
         <details id="preview" open hidden>
           <summary>实时窗口预览</summary>
+          <div class="previewTools">
+            <div role="group" aria-label="预览大小"><button data-size="small">小</button><button data-size="medium" aria-pressed="true">中</button><button data-size="large">大</button></div>
+            <button id="gridToggle" class="secondary" aria-pressed="false">网格布局</button>
+            <label class="check"><input type="checkbox" id="priorityPreview" checked />异常优先</label>
+          </div>
           <div id="screens" aria-label="运行实例预览"></div>
         </details>
         <div class="sectiontitle">
-          <h2>请求时间线</h2>
+          <h2 id="timeline">请求时间线</h2>
           <select id="filter" aria-label="事件筛选">
             <option value="">全部事件</option>
             <option value="bad">异常</option>
@@ -251,6 +253,7 @@
             </tbody>
           </table>
         </div>
+        </div>
       </section>
     </main>
     <section
@@ -265,20 +268,41 @@
           导入 .gt
         </button>
         <input type="file" id="replayFile" accept=".gt" hidden />
-        <p class="eyebrow">REPLAYS</p>
         <h1 tabindex="-1">重放任务 <small id="replayCount"></small></h1>
         <p>导入后同步工作台配置，保留路径、检查点和进度。仅导入可信文件。</p>
       </div>
       <p id="importStatus" role="status" hidden></p>
       <div id="replayTools" hidden>
+        <input type="search" id="replaySearch" placeholder="搜索任务名称" aria-label="搜索重放任务名称" />
+        <select id="replayFilter" aria-label="重放状态">
+          <option value="all">全部状态</option>
+          <option value="pending">未完成</option>
+          <option value="done">已完成</option>
+        </select>
         <label class="check"
-          ><input type="checkbox" id="allReplays" />全选</label
+          ><input type="checkbox" id="allReplays" />全选当前结果</label
         >
-        <button id="deleteReplays" class="secondary" disabled>
+        <button id="deleteReplays" class="secondary" disabled hidden>
           删除所选任务
         </button>
       </div>
       <div id="replays"></div>
+      <div id="replayNoMatch" class="empty-state" hidden>
+        <h2>没有匹配的重放任务</h2>
+        <button type="button" id="resetReplayFilter" class="secondary">清除筛选</button>
+      </div>
+      <div id="replayMenu" role="group" aria-label="任务操作" hidden></div>
+      <dialog id="renameReplayDialog" aria-labelledby="renameReplayTitle">
+        <form id="renameReplayForm">
+          <h2 id="renameReplayTitle">重命名任务</h2>
+          <label>任务名称<input id="renameReplayName" required autofocus /></label>
+          <p id="renameReplayError" role="alert" hidden></p>
+          <div class="dialog-actions">
+            <button type="button" id="renameReplayCancel" class="secondary">取消</button>
+            <button id="renameReplaySave">保存</button>
+          </div>
+        </form>
+      </dialog>
       <div id="replayEmpty" class="empty-state" hidden>
         <h2>从一条路径开始</h2>
         <p>开启手动探索后，录入的路径会保存在这里。</p>
@@ -294,20 +318,31 @@
       hidden
     >
       <div class="view-heading">
-        <p class="eyebrow">REPORTS</p>
         <h1 tabindex="-1">任务报告 <small id="reportCount"></small></h1>
-        <p>查看运行结果、请求日志与截图。</p>
       </div>
-      <div id="reportTools" hidden>
-        <label class="check"
-          ><input type="checkbox" id="selectAll" />全选</label
-        >
-        <button id="deleteReports" class="secondary" disabled>
-          删除所选报告
-        </button>
+      <div id="reportLibrary">
+        <div class="report-bar" id="reportFilters" hidden>
+          <input id="reportSearch" type="search" aria-label="搜索报告" placeholder="搜索入口主机、北京时间或报告 ID" />
+          <div class="report-tabs" id="reportStates" aria-label="任务状态"></div>
+        </div>
+        <div id="reportTools" hidden>
+          <label class="check"
+            ><input type="checkbox" id="selectAll" />全选当前结果</label
+          >
+          <button id="deleteReports" class="secondary" disabled>
+            删除所选报告
+          </button>
+        </div>
+        <div id="history"></div>
       </div>
-      <div id="history"></div>
       <div id="report"></div>
+      <dialog id="reportImage" aria-label="截图预览">
+        <div class="report-bar">
+          <a target="_blank" rel="noopener">原图</a>
+          <button type="button" class="secondary">关闭</button>
+        </div>
+        <img alt="环境截图" />
+      </dialog>
       <div id="reportEmpty" class="empty-state" hidden>
         <h2>还没有运行报告</h2>
         <p>任务结束后，结果会自动保存在这里。</p>
@@ -323,9 +358,8 @@
       hidden
     >
       <div class="view-heading">
-        <p class="eyebrow">PREFERENCES</p>
         <h1 tabindex="-1">设置</h1>
-        <p>调整工作环境与本地资源存储。</p>
+        <p>配置、缓存和运行报告均保存在本机。</p>
       </div>
       <div class="settings-card">
         <h2>外观</h2>
@@ -339,7 +373,9 @@
       </div>
       <div class="settings-card">
         <h2>本地缓存</h2>
+        <progress id="cacheMeter" aria-label="缓存占用"></progress>
         <p id="usage" role="status"></p>
+        <label for="cap">容量上限</label>
         <div class="inline cache-controls">
           <input
             id="cap"
@@ -359,6 +395,13 @@
         </div>
         <p id="cacheError" role="alert" hidden></p>
       </div>
+      <section class="settings-card shortcuts">
+        <h2>键盘快捷键</h2>
+        <p>切换工作台、重放、报告、设置 <kbd>Alt + 1 – 4</kbd></p>
+        <p>收起或显示任务配置 <kbd>Alt + B</kbd></p>
+        <p>搜索当前任务或报告列表 <kbd>Ctrl / ⌘ + F</kbd></p>
+        <p>打开启动确认框 <kbd>Ctrl / ⌘ + Enter</kbd></p>
+      </section>
     </section>
   </div>
   <dialog id="rerunDialog" aria-labelledby="rerunTitle">
@@ -405,11 +448,24 @@
     </button>
   </div>
   <footer class="statusbar">
-    <span class="connection-dot" aria-hidden="true"></span
+    <span class="connection-dot" title="本地服务" aria-hidden="true"></span
     ><span id="connectionStatus">正在连接本地服务</span
-    ><span class="statusbar-end">所有数据保存在本机</span>
+    ><span class="statusbar-end" id="feedback" role="status"></span>
   </footer>
   <script src="/desktop.js"></script>
   <script src="/shell.js"></script>
+  <dialog id="configHelp">
+    <h2>填写任务配置</h2>
+    <p>把示例地址换成实际入口，用花括号标出需要替换的变量。</p>
+    <code>https://example.invalid/{gameId}?lang={lang}</code>
+    <pre>gameId=1001,1002
+lang=zh-CN,en-US</pre>
+    <p>选择 gameId 分组时，每个游戏只录入一次，再按语言和机型分别重放。不分组时，每个环境独立探索。</p>
+    <p>并发留空时使用已选机型数。低配机器可以先设为 1。</p>
+    <form method="dialog"><button>知道了</button></form>
+  </dialog>
+  <dialog id="zoomPreview"><form method="dialog"><strong></strong><button class="secondary">关闭</button></form><img alt="实时画面" /></dialog>
+  <script src="/reports.js"></script>
+  <script src="/workspace.js"></script>
   <script src="/app.js"></script>
 </html>

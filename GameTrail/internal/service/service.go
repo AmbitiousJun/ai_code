@@ -230,7 +230,11 @@ func (s *Service) route(w http.ResponseWriter, r *http.Request, d M) (any, error
 			if e != nil {
 				return bad(e)
 			}
-			return ok(M{"total": len(rows)})
+			phases := map[string]int{}
+			for _, row := range rows {
+				phases[str(row["phase"])]++
+			}
+			return ok(M{"total": len(rows), "phases": phases})
 		case "/api/stop":
 			s.mu.Lock()
 			if s.job != nil && s.job["status"] == "running" && s.job["stopping"] != true {
@@ -463,6 +467,17 @@ func (s *Service) route(w http.ResponseWriter, r *http.Request, d M) (any, error
 		rev := s.revision
 		s.mu.Unlock()
 		return ok(M{"job": job, "replayRevision": rev, "cache": s.cache.stats()})
+	case "/api/history/summary":
+		summaries := []M{}
+		for _, id := range s.history() {
+			var summary M
+			data, err := os.ReadFile(filepath.Join(s.root, "reports", id, "summary.json"))
+			if err != nil || json.Unmarshal(data, &summary) != nil || summary["id"] != id {
+				summary = M{"id": id}
+			}
+			summaries = append(summaries, summary)
+		}
+		return ok(summaries)
 	case "/api/history":
 		return ok(s.history())
 	case "/api/replays":
@@ -547,7 +562,7 @@ func (s *Service) route(w http.ResponseWriter, r *http.Request, d M) (any, error
 	if reportRE.MatchString(p) {
 		file = filepath.Join(s.root, filepath.FromSlash(strings.TrimPrefix(p, "/")))
 	} else {
-		for _, allowed := range []string{"/", "/record.html", "/record.js", "/app.js", "/shell.js", "/desktop.js", "/theme.js", "/style.css"} {
+		for _, allowed := range []string{"/", "/record.html", "/record.js", "/app.js", "/shell.js", "/desktop.js", "/theme.js", "/style.css", "/workspace.js", "/reports.css", "/replays.css", "/reports.js"} {
 			if p == allowed {
 				name := strings.TrimPrefix(p, "/")
 				if name == "" {

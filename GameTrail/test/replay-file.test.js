@@ -52,6 +52,7 @@ test("跨数据目录传递 .gt、恢复工作台并保留并发断点", { timeo
   }
   async function download(page) {
     const file = page.waitForEvent("download");
+    await page.locator(".replayMore").first().click();
     await page.getByText("导出 .gt", { exact: true }).first().click();
     const item = await file;
     assert.match(item.suggestedFilename(), /\.gt$/);
@@ -76,7 +77,7 @@ test("跨数据目录传递 .gt、恢复工作台并保留并发断点", { timeo
   await page.reload();
   await page.locator('button[data-view="replays"]').click();
   const started = page.waitForResponse(res => res.url().endsWith("/api/replays/start"));
-  await page.getByText("继续重放", { exact: true }).first().click();
+  await page.locator("#replays").getByText("继续重放", { exact: true }).first().click();
   const response = await started;
   assert.equal(response.status(), 200);
   assert.equal(response.request().postDataJSON().replayConcurrency, 3);
