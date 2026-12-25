@@ -93,7 +93,15 @@ func (s *Service) insertReplay(id string, t portableReplay) error {
 
 func (t portableReplay) validate() (M, error) {
 	var cfg M
-	if strings.TrimSpace(t.Name) == "" || t.Groups == nil || json.Unmarshal(t.Config, &cfg) != nil || cfg["explore"] != true || cfg["exploreMode"] != "manual" {
+	if strings.TrimSpace(t.Name) == "" || t.Groups == nil || json.Unmarshal(t.Config, &cfg) != nil {
+		return nil, errors.New("重放任务配置无效")
+	}
+	loadOnly := cfg["explore"] == false
+	if loadOnly {
+		if len(t.Groups) != 0 || t.Path != 0 {
+			return nil, errors.New("仅加载资源任务不能包含录制路径或路径断点")
+		}
+	} else if cfg["explore"] != true || cfg["exploreMode"] != "manual" {
 		return nil, errors.New("重放任务配置无效")
 	}
 	cfg = merge(cfg)
@@ -150,7 +158,7 @@ func (t portableReplay) validate() (M, error) {
 		return nil, invalid
 	}
 	for i, next := range t.Progress {
-		if i <= t.Row || i >= t.Total || next < -1 {
+		if i <= t.Row || i >= t.Total || next < -1 || loadOnly && next != -1 {
 			return nil, invalid
 		}
 	}

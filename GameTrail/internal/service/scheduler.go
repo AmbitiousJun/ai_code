@@ -96,6 +96,15 @@ func (s *Service) start(cfg M, saved *replayTask, full bool, rerecord []any) (st
 	job := M{"id": id, "started": time.Now().UnixMilli(), "status": "running", "total": len(rows), "done": 0, "attempted": 0, "retryPending": 0, "retrying": 0, "replayConcurrency": concurrency, "activeInstances": 0, "stopping": false, "active": "", "events": []any{}, "seq": 0, "runs": []any{}, "success": 0, "errors": 0, "cacheHits": 0, "instances": []any{}}
 	if saved != nil {
 		job["replayId"] = saved.ID
+	} else if cfg["explore"] == false {
+		// A load needs no recording phase. Save once before any workers start.
+		taskID, err := s.createTask(cfg, groups, len(planned), str(planned[0]["url"]))
+		if err != nil {
+			return "", fmt.Errorf("保存资源加载任务失败: %w", err)
+		}
+		job["replayId"] = taskID
+	}
+	if job["replayId"] != nil {
 		s.revision++
 	}
 	s.job = job
@@ -349,10 +358,7 @@ func (s *Service) runJob(ctx context.Context, cancel context.CancelFunc, job, cf
 		if state.pathKnown {
 			pathIndex = state.nextPath
 		}
-		checkpoint := func(next int) error {
-			if !isReplay {
-				return nil
-			}
+		saveProgress := func(next int) error {
 			s.mu.Lock()
 			id := str(job["replayId"])
 			s.mu.Unlock()
@@ -364,6 +370,12 @@ func (s *Service) runJob(ctx context.Context, cancel context.CancelFunc, job, cf
 			s.revision++
 			s.mu.Unlock()
 			return nil
+		}
+		checkpoint := func(next int) error {
+			if !isReplay {
+				return nil
+			}
+			return saveProgress(next)
 		}
 		start := M{"type": "start", "row": row, "cfg": cfg, "library": library, "shot": filepath.Join(dir, fmt.Sprint(run)+".png")}
 		if isReplay {
@@ -432,6 +444,13 @@ func (s *Service) runJob(ctx context.Context, cancel context.CancelFunc, job, cf
 			}
 			if saved != nil && row["phase"] == "record" {
 				rerecordFailed.Store(true)
+			}
+		}
+		// A load has no path checkpoints. Only terminal attempts count,
+		// including failures after the queue has exhausted its retries.
+		if cfg["explore"] == false && row["phase"] == "load" && ctx.Err() == nil {
+			if checkpointErr := saveProgress(-1); checkpointErr != nil {
+				return checkpointErr
 			}
 		}
 		if err == nil {
@@ -636,6 +655,9 @@ func (s *Service) runJob(ctx context.Context, cancel context.CancelFunc, job, cf
 
 func replayGroups(cfg M, saved *replayTask, planned []M) (map[string][]any, int, error) {
 	groups := map[string][]any{}
+	if cfg["explore"] == false {
+		return groups, 0, nil
+	}
 	if saved != nil {
 		for k, v := range saved.Groups {
 			groups[k] = v

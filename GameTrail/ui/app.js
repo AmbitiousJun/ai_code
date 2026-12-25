@@ -738,11 +738,12 @@ async function editRerun(task) {
     fields = $("rerunFields");
   fields.replaceChildren();
   $("rerunName").textContent = task.name;
-  $("rerunHint").textContent =
-    (saved.primaryVariable
-      ? "按 " + saved.primaryVariable + " 复用已录路径。"
-      : "按原变量组合和机型复用已录路径。") +
-    "没有对应路径的环境只加载入口。开始后将重置此任务的进度。";
+  $("rerunHint").textContent = saved.explore === false
+    ? "仅加载资源。开始后将重置此任务的进度，按下方配置重新加载所有环境。"
+    : (saved.primaryVariable
+        ? "按 " + saved.primaryVariable + " 复用已录路径。"
+        : "按原变量组合和机型复用已录路径。") +
+      "没有对应路径的环境只加载入口。开始后将重置此任务的进度。";
   $("rerunError").textContent = "";
   $("rerecord").hidden = !(saved.manual && saved.primaryVariable);
   const choices = $("rerecordChoices");
@@ -983,8 +984,10 @@ function renderReplays(job) {
 
     const done = task.rowIndex === task.total;
     const summary = create("span", task.name);
-    const details = done ? "已全部重放" :
-      "下次从环境 " + (task.rowIndex + 1) + " / " + task.total + " 的路径 " + (task.pathIndex + 1) + " 开始";
+    const details = task.loadOnly
+      ? "仅加载资源 · " + (done ? "已全部执行" : "下次从环境 " + (task.rowIndex + 1) + " / " + task.total + " 开始")
+      : done ? "已全部重放" :
+        "下次从环境 " + (task.rowIndex + 1) + " / " + task.total + " 的路径 " + (task.pathIndex + 1) + " 开始";
     const time = task.createdAt ? new Date(task.createdAt).toLocaleString("zh-CN", {
       timeZone: "Asia/Shanghai", hour12: false,
     }) + " · " : "";

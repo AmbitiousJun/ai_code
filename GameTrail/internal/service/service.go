@@ -350,7 +350,7 @@ func (s *Service) route(w http.ResponseWriter, r *http.Request, d M) (any, error
 			if (!hasPrimary || primary == nil) && strings.Contains(str(cfg["template"]), "{gameId}") {
 				primary = "gameId"
 			}
-			if mode == "all" && str(primary) == "" && cfg["recordedVariables"] == nil {
+			if mode == "all" && cfg["explore"] == true && str(primary) == "" && cfg["recordedVariables"] == nil {
 				cfg["recordedVariables"] = t.Config["variables"]
 				cfg["recordedVariableOrder"] = t.Config["variableOrder"]
 			}
