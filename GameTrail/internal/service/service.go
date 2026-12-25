@@ -41,6 +41,7 @@ type Service struct {
 	webkitMu, webkitCloseMu               sync.Mutex
 	webkitHost                            *webkitHost
 	webkitGeneration                      uint64
+	restoreWebKitGPU                      func() // guarded by webkitMu, retained across batch rotations
 	webkitClosing, webkitClosed           bool
 	webkitHostPath                        string                                     // private fake-host override for tests
 	webkitPreflightWait                   func(context.Context, time.Duration) error // private test seam; nil uses production backoff
