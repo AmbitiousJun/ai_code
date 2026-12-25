@@ -159,7 +159,9 @@ func (s *Service) restart(id string, cfg M, total int, groups map[string][]any) 
 	return tx.Commit()
 }
 func (s *Service) listTasks() ([]M, error) {
-	rows, e := s.replays.Query("SELECT id,name,total,rowIndex,pathIndex,COALESCE(created,0) FROM tasks LEFT JOIN task_dates ON task=id ORDER BY tasks.rowid DESC")
+	rows, e := s.replays.Query(`SELECT id,name,total,rowIndex,pathIndex,COALESCE(created,0),
+		COALESCE(json_type(config,'$.explore')='false',0)
+		FROM tasks LEFT JOIN task_dates ON task=id ORDER BY tasks.rowid DESC`)
 	if e != nil {
 		return nil, e
 	}
@@ -169,10 +171,11 @@ func (s *Service) listTasks() ([]M, error) {
 		var id, name string
 		var created int64
 		var total, row, path int
-		if e = rows.Scan(&id, &name, &total, &row, &path, &created); e != nil {
+		var loadOnly bool
+		if e = rows.Scan(&id, &name, &total, &row, &path, &created, &loadOnly); e != nil {
 			return nil, e
 		}
-		out = append(out, M{"id": id, "name": name, "total": total, "rowIndex": row, "pathIndex": path, "createdAt": created})
+		out = append(out, M{"id": id, "name": name, "total": total, "rowIndex": row, "pathIndex": path, "createdAt": created, "loadOnly": loadOnly})
 	}
 	return out, rows.Err()
 }

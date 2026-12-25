@@ -49,10 +49,12 @@ function renderRecentTasks() {
   list.replaceChildren();
   for (const task of recentReplays.slice(0,3)) {
     const done = task.rowIndex === task.total;
-    list.append(recentRow(task.name, done ? "已全部重放" : "断点 " + task.rowIndex + " / " + task.total,
+    const progress = task.loadOnly ? "仅加载资源 · " + task.rowIndex + " / " + task.total
+      : done ? "已全部重放" : "断点 " + task.rowIndex + " / " + task.total;
+    list.append(recentRow(task.name, progress,
       done ? "全量重跑" : "继续重放", () => done ? editRerun(task) : continueReplay(task)));
   }
-  if (!list.childElementCount) list.textContent = "录入路径后可在这里继续重放，也可以从重放任务页导入 .gt 文件。";
+  if (!list.childElementCount) list.textContent = "启动仅加载资源任务或手动录入后进入批量重放，任务会自动保存在这里。";
 }
 function openReport(id) {
   gameTrailShowView("reports");

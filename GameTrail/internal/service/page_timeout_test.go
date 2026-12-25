@@ -100,6 +100,10 @@ func TestPageTimeoutQueueOrderAndTerminalAccounting(t *testing.T) {
 			if job["status"] != status || num(job["done"]) != 3 || num(job["total"]) != 3 || len(arr(job["runs"])) != 3 {
 				t.Fatalf("job=%v", job)
 			}
+			task, err := s.loadTask(str(job["replayId"]))
+			if err != nil || task.Row != 3 || task.Total != 3 || len(task.Progress) != 0 {
+				t.Fatalf("terminal load progress: %+v, %v", task, err)
+			}
 			seen := map[float64]bool{}
 			for _, value := range arr(job["runs"]) {
 				run := obj(value)
@@ -112,6 +116,92 @@ func TestPageTimeoutQueueOrderAndTerminalAccounting(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestLoadReplayStopContinueAndRerun(t *testing.T) {
+	s := testService(t)
+	// Leave the first environment pending while both later ones finish.
+	timeoutFixture(t, s, `if(row.vars.gameId!=='a')finish(false);`)
+	cfg := timeoutConfig()
+	cfg["replayConcurrency"], cfg["primaryVariable"], cfg["exploreMode"] = 2, "", "source"
+	if code, v := call(t, s, "POST", "/api/start", encode(cfg)); code != 200 {
+		t.Fatal(code, v)
+	}
+	job := manualJob(t, s, func(j M) bool { return num(j["done"]) == 2 })
+	id := str(job["replayId"])
+	if code, v := call(t, s, "POST", "/api/stop", "{}"); code != 200 {
+		t.Fatal(code, v)
+	}
+	finished := func(j M) bool { return j["status"] != "running" }
+	job = manualJob(t, s, finished)
+	task, err := s.loadTask(id)
+	if err != nil || job["status"] != "cancelled" || task.Row != 0 || task.Path != 0 ||
+		task.Progress[1] != -1 || task.Progress[2] != -1 || len(task.Groups) != 0 {
+		t.Fatal(job, task, err)
+	}
+	file, err := s.exportReplay(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := testService(t)
+	code, result := call(t, other, "POST", "/api/replays/import", string(file))
+	if code != 200 || obj(obj(result)["settings"])["explore"] != false {
+		t.Fatal(code, result)
+	}
+	imported, err := other.loadTask(str(obj(result)["id"]))
+	if err != nil || imported.Progress[1] != -1 || imported.Progress[2] != -1 {
+		t.Fatal(imported, err)
+	}
+	start := func(body M) M {
+		t.Helper()
+		body["id"] = id
+		if code, v := call(t, s, "POST", "/api/replays/start", encode(body)); code != 200 {
+			t.Fatal(code, v)
+		}
+		job := manualJob(t, s, finished)
+		if job["status"] != "complete" || job["replayId"] != id {
+			t.Fatal(job)
+		}
+		for _, run := range arr(job["runs"]) {
+			if obj(run)["phase"] != "加载资源" {
+				t.Fatal(run)
+			}
+		}
+		return job
+	}
+	timeoutFixture(t, s, "finish(false);")
+	job = start(M{"mode": "continue"})
+	if num(job["done"]) != 1 || obj(obj(arr(job["runs"])[0])["vars"])["gameId"] != "a" {
+		t.Fatal(job)
+	}
+	if code, _ := call(t, s, "POST", "/api/replays/start", encode(M{"id": id, "mode": "continue"})); code != 400 {
+		t.Fatal("completed load can still continue")
+	}
+	job = start(M{"mode": "all", "variables": M{"gameId": []any{"b", "c"}, "lang": []any{"2"}}})
+	tasks, err := s.listTasks()
+	if err != nil || len(tasks) != 1 || tasks[0]["loadOnly"] != true || tasks[0]["rowIndex"] != 2 ||
+		tasks[0]["total"] != 2 || num(job["done"]) != 2 {
+		t.Fatal(tasks, job, err)
+	}
+	task, err = s.loadTask(id)
+	if err != nil || task.Config["recordedVariables"] != nil || task.Config["explore"] != false {
+		t.Fatal(task, err)
+	}
+}
+
+func TestLoadReplayRejectsPathProgress(t *testing.T) {
+	task := portableReplay{Name: "load", Config: json.RawMessage(encode(timeoutConfig())), Total: 3, Groups: map[string][]any{}}
+	for _, mutate := range []func(*portableReplay){
+		func(v *portableReplay) { v.Path = 1 },
+		func(v *portableReplay) { v.Progress = map[int]int{2: 0} },
+		func(v *portableReplay) { v.Groups = map[string][]any{"a": {M{"steps": []any{}}}} },
+	} {
+		bad := task
+		mutate(&bad)
+		if _, err := bad.validate(); err == nil {
+			t.Fatal("accepted load task with path data")
+		}
 	}
 }
 
