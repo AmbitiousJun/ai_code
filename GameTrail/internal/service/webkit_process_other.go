@@ -9,3 +9,4 @@ type webkitProcess struct{}
 func captureWebKitProcess(int) (*webkitProcess, error) { return &webkitProcess{}, nil }
 func (*webkitProcess) cleanup() error                  { return nil }
 func (*webkitProcess) release()                        {}
+func preferWebKitLowPowerGPU(string) func()            { return nil }

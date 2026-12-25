@@ -19,12 +19,17 @@ import (
 // Browser launch allows 30 seconds; warmup adds up to 8 seconds before ready.
 const webkitHostStartupTimeout = 40 * time.Second
 
+var errWebKitContextLost = errors.New("共享 WebKit 启动失败 · WebGL 校验：WebGL 上下文已丢失（context-lost）")
+
 func webkitStartupFailure(stage, code string) error {
+	if stage == "validate" && code == "context-lost" {
+		return errWebKitContextLost
+	}
 	stages := map[string]string{"launch": "启动浏览器", "audio": "启动静音助手", "connect": "连接浏览器", "newContext": "创建上下文", "newPage": "创建页面", "goto": "打开预热页", "validate": "WebGL 校验"}
-	codes := map[string]string{"timeout": "等待超时", "disconnect": "连接已断开", "browser-exit": "浏览器主进程已退出", "audio-exit": "静音助手已退出", "unknown": "发生未分类异常", "unavailable": "无法创建 WebGL 上下文", "context-lost": "WebGL 上下文已丢失", "texture-units": "纹理单元不可用", "readback": "像素读回校验失败"}
+	codes := map[string]string{"timeout": "等待超时", "disconnect": "连接已断开", "browser-exit": "浏览器主进程已退出", "audio-exit": "静音助手已退出", "unknown": "发生未分类异常", "unavailable": "无法创建 WebGL 上下文", "texture-units": "纹理单元不可用", "readback": "像素读回校验失败"}
 	where, validStage := stages[stage]
 	what, validCode := codes[code]
-	glCode := code == "unavailable" || code == "context-lost" || code == "texture-units" || code == "readback"
+	glCode := code == "unavailable" || code == "texture-units" || code == "readback"
 	if !validStage || !validCode || glCode && stage != "validate" || code == "audio-exit" && stage != "audio" {
 		return nil
 	}
@@ -77,7 +82,24 @@ func (s *Service) preflightWebKit(ctx context.Context, rows []M, emit func(M)) e
 			if attempt == 6 || unsafe {
 				return &webkitPreflightError{attempts: attempt, reason: err}
 			}
-			emit(M{"kind": "warning", "attempt": attempt, "message": fmt.Sprintf("共享 WebKit 预热未完成 · %s；3 秒后重试 %d/5", err, attempt)})
+			hint := ""
+			if errors.Is(err, errWebKitContextLost) {
+				s.webkitMu.Lock()
+				if !s.webkitClosing && !s.webkitClosed && s.webkitHost == h {
+					if s.restoreWebKitGPU != nil {
+						s.restoreWebKitGPU()
+						s.restoreWebKitGPU = nil
+						hint = "；恢复默认显卡偏好"
+					} else if s.webkitHostPath == "" {
+						s.restoreWebKitGPU = preferWebKitLowPowerGPU(s.DriverPath)
+						if s.restoreWebKitGPU != nil {
+							hint = "；临时为 WebKit GPU 进程优先选择节能显卡"
+						}
+					}
+				}
+				s.webkitMu.Unlock()
+			}
+			emit(M{"kind": "warning", "attempt": attempt, "message": fmt.Sprintf("共享 WebKit 预热未完成 · %s%s；3 秒后重试 %d/5", err, hint, attempt)})
 			wait := s.webkitPreflightWait
 			if wait == nil {
 				wait = sleepExploration
@@ -333,6 +355,10 @@ func (s *Service) closeWebKitHost(permanent bool) error {
 	}
 	if cleaned && s.webkitHost == h {
 		s.webkitHost = nil
+		if s.restoreWebKitGPU != nil {
+			s.restoreWebKitGPU()
+			s.restoreWebKitGPU = nil
+		}
 	}
 	// Failed cleanup must block reuse rather than launch another orphan host.
 	s.webkitClosing = !cleaned
