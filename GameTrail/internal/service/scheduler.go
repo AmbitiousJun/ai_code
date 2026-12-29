@@ -108,6 +108,7 @@ func (s *Service) start(cfg M, saved *replayTask, full bool, rerecord []any) (st
 		s.revision++
 	}
 	s.job = job
+	s.notifyProgress()
 	s.schedulerChanged = make(chan struct{}, 1)
 	ctx, cancel := context.WithCancel(context.Background())
 	s.cancel = cancel
@@ -118,6 +119,7 @@ func (s *Service) start(cfg M, saved *replayTask, full bool, rerecord []any) (st
 }
 func (s *Service) runJob(ctx context.Context, cancel context.CancelFunc, job, cfg M, rows, planned []M, first int, recordings []M, groups map[string][]any, saved *replayTask, full bool, totalReplay int, dir string) {
 	defer s.wg.Done()
+	defer s.notifyProgress()
 	defer cancel()
 	s.mu.Lock()
 	recovery := s.recovery
@@ -486,6 +488,7 @@ func (s *Service) runJob(ctx context.Context, cancel context.CancelFunc, job, cf
 		s.mu.Lock()
 		job["runs"] = append(arr(job["runs"]), summary)
 		job["done"] = num(job["done"]) + 1
+		s.notifyProgress()
 		s.mu.Unlock()
 		if err != nil && !environmentRetryable(err) && ctx.Err() == nil && (isReplay || saved != nil && row["phase"] == "record") {
 			return err

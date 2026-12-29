@@ -25,7 +25,7 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/events"
 )
 
-var version = "0.8.2"
+var version = "0.8.3"
 
 func main() {
 	if err := run(); err != nil {
@@ -164,6 +164,7 @@ func run() error {
 			// Keep native traffic lights while the web title bar forwards drag gestures.
 			Mac: application.MacWindow{TitleBar: application.MacTitleBarHiddenInsetUnified},
 		})
+		installProgressBadge(app, mainWindow, svc)
 		mainWindow.RegisterHook(events.Common.WindowClosing, func(event *application.WindowEvent) {
 			// Wails emits WindowClosing again while App.Quit closes all windows.
 			if !shutdown.ready.Load() {

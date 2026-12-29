@@ -32,8 +32,10 @@ type Service struct {
 	frames                                map[int]M
 	revision                              int
 	theme                                 string
+	badgeMode                             string
 	NodePath, DriverPath, UIPath, Version string
 	OnQuit                                func()
+	ProgressChanged                       chan<- struct{} // optional buffered signal, configured before serving
 	closed                                bool
 	manual                                *manualRecord
 	manuals                               map[int]*manualRecord
@@ -94,6 +96,13 @@ func New(root string) (*Service, error) {
 	}
 	b, _ := os.ReadFile(filepath.Join(root, "theme.json"))
 	json.Unmarshal(b, &s.theme)
+	s.badgeMode = "fraction"
+	if data, err := os.ReadFile(filepath.Join(root, "badge.json")); err == nil {
+		var mode string
+		if json.Unmarshal(data, &mode) == nil && mode == "percent" {
+			s.badgeMode = mode
+		}
+	}
 	return s, nil
 }
 func (s *Service) Close() {
@@ -122,6 +131,26 @@ func (s *Service) Close() {
 		s.lock.Close()
 	}
 }
+
+// A slow desktop must never hold up the scheduler. One pending signal is
+// enough because the receiver reads the latest job, even across restarts.
+func (s *Service) notifyProgress() {
+	select {
+	case s.ProgressChanged <- struct{}{}:
+	default:
+	}
+}
+
+// JobProgress mirrors the workbench counters. A zero total clears the badge.
+func (s *Service) JobProgress() (done, total int, percent bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.job["status"] != "running" || s.job["stopping"] == true {
+		return 0, 0, false
+	}
+	return int(num(s.job["done"])), int(num(s.job["total"])), s.badgeMode == "percent"
+}
+
 func (s *Service) Handler() http.Handler { return http.HandlerFunc(s.serve) }
 func writeJSON(w http.ResponseWriter, v any, status int) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -240,6 +269,7 @@ func (s *Service) route(w http.ResponseWriter, r *http.Request, d M) (any, error
 			s.mu.Lock()
 			if s.job != nil && s.job["status"] == "running" && s.job["stopping"] != true {
 				s.job["stopping"] = true
+				s.notifyProgress()
 				if s.cancel != nil {
 					s.cancel()
 				}
@@ -275,6 +305,19 @@ func (s *Service) route(w http.ResponseWriter, r *http.Request, d M) (any, error
 				go s.OnQuit()
 			}
 			return ok(M{"ok": true})
+		case "/api/badge":
+			mode := str(d["mode"])
+			if mode != "fraction" && mode != "percent" {
+				return bad(errors.New("角标格式无效"))
+			}
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			if err := os.WriteFile(filepath.Join(s.root, "badge.json"), []byte(encode(mode)), 0600); err != nil {
+				return bad(errors.New("无法保存角标格式"))
+			}
+			s.badgeMode = mode
+			s.notifyProgress()
+			return ok(M{"mode": mode})
 		case "/api/theme":
 			t := str(d["theme"])
 			if t != "light" && t != "dark" && t != "system" {
@@ -430,7 +473,7 @@ func (s *Service) route(w http.ResponseWriter, r *http.Request, d M) (any, error
 	switch p {
 	case "/api/config":
 		s.mu.Lock()
-		theme := s.theme
+		theme, badgeMode := s.theme, s.badgeMode
 		s.mu.Unlock()
 		cfg := Defaults()
 		b, e := os.ReadFile(filepath.Join(s.root, "settings.json"))
@@ -440,7 +483,7 @@ func (s *Service) route(w http.ResponseWriter, r *http.Request, d M) (any, error
 				cfg = merge(saved)
 			}
 		}
-		return ok(M{"theme": theme, "version": s.Version, "presets": Presets(), "settings": cfg})
+		return ok(M{"theme": theme, "badgeMode": badgeMode, "version": s.Version, "presets": Presets(), "settings": cfg})
 	case "/api/state":
 		s.mu.Lock()
 		var job M

@@ -795,6 +795,67 @@ td:nth-child(2) {
 .settings-card > .picker {
   max-width: 230px;
 }
+#badgeMode {
+  margin: 20px 0 0;
+  min-width: 0;
+}
+#badgeMode legend {
+  padding: 0;
+  font-weight: 550;
+}
+.badge-choices {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 215px), 1fr));
+  gap: 10px;
+  margin: 2px 0 8px;
+}
+.badge-choices label {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin: 0;
+  padding: 13px 14px;
+  border: 1px solid var(--controlEdge);
+  border-radius: 8px;
+  background: var(--control);
+  cursor: pointer;
+}
+.badge-choices label:hover {
+  border-color: var(--primary);
+}
+.badge-choices label:has(:checked) {
+  background: var(--selected);
+  border-color: var(--primary);
+}
+.badge-choices input[type="radio"] {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  accent-color: var(--primary);
+}
+.badge-example {
+  position: relative;
+  display: grid;
+  place-items: center;
+  margin: 5px 17px 0 auto;
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  background: #103933;
+  color: #e1f67e;
+  font: bold 21px/1 "Segoe UI Symbol", sans-serif;
+}
+.badge-example b {
+  position: absolute;
+  top: -7px;
+  left: 12px;
+  padding: 3px 5px;
+  border-radius: 6px;
+  background: #c51034;
+  color: white;
+  font: 700 11px/1.1 "Segoe UI", sans-serif;
+  font-variant-numeric: tabular-nums;
+}
 .inline {
   display: flex;
   align-items: center;

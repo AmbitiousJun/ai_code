@@ -64,6 +64,10 @@ test("桌面界面导航、布局、主题和键盘操作", { timeout: 90000 }, 
   assert.equal(await page.locator('#appError').isVisible(), false);
   await page.setViewportSize({ width: 1440, height: 960 });
   await nav("settings").click();
+  assert.ok(await page.locator('#badgeMode input[value=fraction]').isChecked());
+  const saved = page.waitForResponse(r => r.url() === base + "/api/badge" && r.ok());
+  await page.getByRole("radio", { name: "百分比" }).check();
+  await saved;
   await page.locator("#theme-trigger").click();
   await page.getByRole("option", { name: "深色" }).click();
   await page.waitForFunction(() => document.documentElement.dataset.theme === "dark");
@@ -72,6 +76,7 @@ test("桌面界面导航、布局、主题和键盘操作", { timeout: 90000 }, 
   await page.reload();
   await page.waitForFunction(() => document.documentElement.dataset.theme === "dark");
   await nav("settings").click();
+  assert.ok(await page.locator('#badgeMode input[value=percent]').isChecked());
   const trigger = page.locator("#theme-trigger");
   await trigger.focus();
   await page.keyboard.press("Enter");
