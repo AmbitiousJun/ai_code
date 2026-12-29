@@ -1314,6 +1314,26 @@ async function init() {
     };
   const data = await api("/api/config");
   applyTheme(data.theme);
+  const badgeMode = $("badgeMode");
+  let savedChoice = badgeMode.querySelector(data.badgeMode === "percent" ? "[value=percent]" : "[value=fraction]");
+  savedChoice.checked = true;
+  badgeMode.disabled = false;
+  badgeMode.onchange = async (event) => {
+    const choice = event.target;
+    const focused = document.activeElement === choice;
+    badgeMode.disabled = true;
+    try {
+      await api("/api/badge", { mode: choice.value });
+      savedChoice = choice;
+      feedback("角标格式已保存");
+    } catch (error) {
+      savedChoice.checked = true;
+      show(error);
+    } finally {
+      badgeMode.disabled = false;
+      if (focused && document.activeElement === document.body) savedChoice.focus();
+    }
+  };
   $("theme").value = data.theme;
   $("theme").onchange = async () => {
     const theme = $("theme").value;

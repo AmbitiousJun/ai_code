@@ -370,6 +370,22 @@
           <option value="dark">深色</option>
           <option value="system">适应系统</option>
         </select>
+        <fieldset id="badgeMode" disabled>
+          <legend>任务进度角标</legend>
+          <div class="badge-choices">
+            <label>
+              <input type="radio" name="badgeMode" value="fraction" checked />
+              当前进度 / 总进度
+              <span class="badge-example" aria-hidden="true">↗<b>3/12</b></span>
+            </label>
+            <label>
+              <input type="radio" name="badgeMode" value="percent" />
+              百分比
+              <span class="badge-example" aria-hidden="true">↗<b>25%</b></span>
+            </label>
+          </div>
+          <small>任务运行时显示在 Windows 任务栏或 macOS Dock 图标上，结束后自动隐藏。</small>
+        </fieldset>
       </div>
       <div class="settings-card">
         <h2>本地缓存</h2>
